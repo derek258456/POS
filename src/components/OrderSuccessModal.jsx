@@ -68,6 +68,11 @@ export default function OrderSuccessModal({ result, onClose }) {
               <span className="font-bold text-slate-600">本次實付總額</span>
               <span className="text-2xl font-black text-slate-900">{formatHKD(order.total)}</span>
             </div>
+            {order.note && (
+              <div className="mt-2 p-2.5 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 text-sm font-black">
+                📝 備註：{order.note}
+              </div>
+            )}
           </div>
 
           {isMember && updatedMember && (

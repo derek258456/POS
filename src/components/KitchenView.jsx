@@ -13,6 +13,7 @@ import {
   Square,
   RotateCcw,
   Utensils,
+  MessageSquareWarning,
 } from 'lucide-react';
 import {
   formatHKD,
@@ -350,6 +351,16 @@ export default function KitchenView({
                       </div>
                     </div>
                   </div>
+
+                  {/* 醒目顧客備註／口味提醒區塊 */}
+                  {order.note && (
+                    <div className="px-4 py-3 bg-amber-300 border-b-2 border-amber-400 text-slate-950 flex items-start gap-2">
+                      <MessageSquareWarning className="w-6 h-6 shrink-0 mt-0.5 text-slate-950" />
+                      <div className="text-base sm:text-lg font-black leading-snug break-words">
+                        備註：{order.note}
+                      </div>
+                    </div>
+                  )}
 
                   {/* 可個別勾選的大字體餐點清單 */}
                   <div className="p-4 space-y-2">

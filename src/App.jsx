@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Navbar from './components/Navbar.jsx';
 import PosView from './components/PosView.jsx';
 import KitchenView from './components/KitchenView.jsx';
+import DisplayView from './components/DisplayView.jsx';
 import AdminView from './components/AdminView.jsx';
 import TopupModal from './components/TopupModal.jsx';
 import OrderSuccessModal from './components/OrderSuccessModal.jsx';
@@ -10,7 +11,7 @@ import { api, loadSettings, saveSettings, isUsingDemoMode, validateGasUrl } from
 import { formatTimeOnly, formatDateTime } from './utils/format.js';
 import { playNewOrderChime } from './utils/sound.js';
 
-const VALID_ROLES = ['pos', 'kitchen', 'admin'];
+const VALID_ROLES = ['pos', 'kitchen', 'display', 'admin'];
 
 function getRoleFromUrl() {
   try {
@@ -51,6 +52,10 @@ export default function App() {
   const [members, setMembers] = useState([]);
   const [memberStats, setMemberStats] = useState({});
   const [pendingOrders, setPendingOrders] = useState([]);
+  const [displayReadyOrders, setDisplayReadyOrders] = useState([]);
+  const [displayKioskMode, setDisplayKioskMode] = useState(false);
+  const [displaySoundEnabled, setDisplaySoundEnabled] = useState(false);
+  const [isDisplayPolling, setIsDisplayPolling] = useState(false);
   const [todayOrders, setTodayOrders] = useState([]);
   const [todayLogs, setTodayLogs] = useState([]);
   const [resolvedSheetUrl, setResolvedSheetUrl] = useState(() => loadSettings().sheetUrl || '');
@@ -82,11 +87,19 @@ export default function App() {
   const optimisticItemTogglesRef = useRef(new Map()); // key: `${orderKey}#${itemIndex}` -> boolean
   const initSyncInFlightRef = useRef(false);
   const pollingInFlightRef = useRef(false);
+  const displayPollingInFlightRef = useRef(false);
+  const seenReadyKeysRef = useRef(new Set());
+  const initializedReadyRef = useRef(false);
   const soundEnabledRef = useRef(soundEnabled);
+  const displaySoundEnabledRef = useRef(displaySoundEnabled);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
+
+  useEffect(() => {
+    displaySoundEnabledRef.current = displaySoundEnabled;
+  }, [displaySoundEnabled]);
 
   const pushToast = useCallback((message, type = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -147,6 +160,17 @@ export default function App() {
           setMemberStats(data.memberStats);
         }
         setPendingOrders(filteredPending);
+        const readyList = (data.todayOrders || [])
+          .filter((o) => o.status === '已出餐')
+          .sort((a, b) =>
+            String(b.completedTime || b.orderTime).localeCompare(
+              String(a.completedTime || a.orderTime)
+            )
+          )
+          .slice(0, 12);
+        setDisplayReadyOrders(readyList);
+        seenReadyKeysRef.current = new Set(readyList.map(makeOrderKey));
+        initializedReadyRef.current = true;
         setTodayOrders(data.todayOrders || []);
         setTodayLogs(data.todayLogs || []);
         setLastSyncedAt(syncedTime);
@@ -200,7 +224,7 @@ export default function App() {
 
   // POS 與 Admin 自動定時重新同步資料（可開關與自訂秒數，分頁隱藏時自動暫停省配額）
   useEffect(() => {
-    if (role === 'kitchen' || !settings.autoSync) return;
+    if (role === 'kitchen' || role === 'display' || !settings.autoSync) return;
     const intervalMs = Math.max(5, Number(settings.autoSyncIntervalSec || 10)) * 1000;
     const timerId = setInterval(() => {
       if (document.hidden) return;
@@ -216,6 +240,8 @@ export default function App() {
       if (document.hidden) return;
       if (role === 'kitchen') {
         pollPendingOrders();
+      } else if (role === 'display') {
+        pollDisplayOrders();
       } else {
         fetchInitData(settings, { silent: true });
       }
@@ -278,6 +304,82 @@ export default function App() {
     }, 4000);
     return () => clearInterval(intervalId);
   }, [role, settings.autoSync, pollPendingOrders]);
+
+  // 顧客叫號取餐螢幕輪詢（getDisplayOrders，若舊版 GAS 尚未部署該路由則自動回退至 getInitData）
+  const pollDisplayOrders = useCallback(
+    async ({ manual = false } = {}) => {
+      if (displayPollingInFlightRef.current) return;
+      displayPollingInFlightRef.current = true;
+      if (manual) setIsDisplayPolling(true);
+      const demo = isUsingDemoMode(settings);
+      try {
+        let preparing = [];
+        let ready = [];
+        let serverTime = '';
+        try {
+          const data = await api.getDisplayOrders(settings);
+          preparing = data.preparingOrders || [];
+          ready = data.readyOrders || [];
+          serverTime = data.serverTime || '';
+        } catch (routeErr) {
+          if (String(routeErr?.message || '').includes('getDisplayOrders')) {
+            const fallback = await api.getInitData(settings);
+            const tOrders = fallback.todayOrders || [];
+            preparing = tOrders.filter((o) => o.status === '待出餐');
+            ready = tOrders
+              .filter((o) => o.status === '已出餐')
+              .sort((a, b) =>
+                String(b.completedTime || b.orderTime).localeCompare(
+                  String(a.completedTime || a.orderTime)
+                )
+              )
+              .slice(0, 12);
+            serverTime = fallback.serverTime || '';
+          } else {
+            throw routeErr;
+          }
+        }
+
+        if (initializedReadyRef.current) {
+          const hasNewReady = ready.some((o) => !seenReadyKeysRef.current.has(makeOrderKey(o)));
+          if (hasNewReady && displaySoundEnabledRef.current) {
+            playNewOrderChime();
+          }
+        }
+        seenReadyKeysRef.current = new Set(ready.map(makeOrderKey));
+        initializedReadyRef.current = true;
+
+        setPendingOrders(preparing);
+        setDisplayReadyOrders(ready);
+        setLastSyncedAt(formatTimeOnly(serverTime || formatDateTime(new Date())));
+        setConnectionStatus(demo ? 'demo' : 'connected');
+        if (manual) {
+          pushToast('已更新取餐叫號螢幕', 'info');
+        }
+      } catch (err) {
+        setConnectionStatus(demo ? 'demo' : 'error');
+        if (manual) {
+          pushToast(`更新叫號螢幕失敗：${err?.message || '連線異常'}`, 'error');
+        }
+      } finally {
+        displayPollingInFlightRef.current = false;
+        if (manual) setIsDisplayPolling(false);
+      }
+    },
+    [settings, pushToast]
+  );
+
+  // 叫號螢幕每 4 秒自動輪詢
+  useEffect(() => {
+    if (role !== 'display') return;
+    pollDisplayOrders();
+    if (!settings.autoSync) return;
+    const intervalId = setInterval(() => {
+      if (document.hidden) return;
+      pollDisplayOrders();
+    }, 4000);
+    return () => clearInterval(intervalId);
+  }, [role, settings.autoSync, pollDisplayOrders]);
 
   /* ==================== 業務操作處理 ==================== */
 
@@ -580,7 +682,7 @@ export default function App() {
     setSettings(saved);
     pushToast(
       nextAutoSync
-        ? `已開啟自動重新同步（每 ${role === 'kitchen' ? 4 : saved.autoSyncIntervalSec} 秒）`
+        ? `已開啟自動重新同步（每 ${role === 'kitchen' || role === 'display' ? 4 : saved.autoSyncIntervalSec} 秒）`
         : '已暫停自動同步（您仍可隨時點擊手動同步）',
       'info'
     );
@@ -600,6 +702,8 @@ export default function App() {
   const handleManualSync = () => {
     if (role === 'kitchen') {
       pollPendingOrders({ manual: true });
+    } else if (role === 'display') {
+      pollDisplayOrders({ manual: true });
     } else {
       fetchInitData(settings, { manual: true });
     }
@@ -629,22 +733,24 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col">
-      <Navbar
-        role={role}
-        onRoleChange={handleRoleChange}
-        pendingCount={pendingOrders.length}
-        connectionStatus={connectionStatus}
-        sheetUrl={resolvedSheetUrl}
-        isSyncing={isSyncing || isKitchenPolling}
-        autoSync={settings.autoSync}
-        autoSyncIntervalSec={settings.autoSyncIntervalSec}
-        lastSyncedAt={lastSyncedAt}
-        onToggleAutoSync={handleToggleAutoSync}
-        onManualSync={handleManualSync}
-        onOpenSettings={handleOpenSettingsFromNavbar}
-      />
+      {!(role === 'display' && displayKioskMode) && (
+        <Navbar
+          role={role}
+          onRoleChange={handleRoleChange}
+          pendingCount={pendingOrders.length}
+          connectionStatus={connectionStatus}
+          sheetUrl={resolvedSheetUrl}
+          isSyncing={isSyncing || isKitchenPolling || isDisplayPolling}
+          autoSync={settings.autoSync}
+          autoSyncIntervalSec={settings.autoSyncIntervalSec}
+          lastSyncedAt={lastSyncedAt}
+          onToggleAutoSync={handleToggleAutoSync}
+          onManualSync={handleManualSync}
+          onOpenSettings={handleOpenSettingsFromNavbar}
+        />
+      )}
 
-      <main className="flex-1 pb-8">
+      <main className={`flex-1 ${role === 'display' ? '' : 'pb-8'}`}>
         {role === 'pos' && (
           <PosView
             menu={menu}
@@ -670,6 +776,21 @@ export default function App() {
             onToggleOrderItem={handleToggleOrderItem}
             onCompleteOrder={handleCompleteOrder}
             onVoidOrder={handleVoidOrder}
+          />
+        )}
+
+        {role === 'display' && (
+          <DisplayView
+            preparingOrders={pendingOrders}
+            readyOrders={displayReadyOrders}
+            soundEnabled={displaySoundEnabled}
+            onToggleSound={setDisplaySoundEnabled}
+            kioskMode={displayKioskMode}
+            onToggleKioskMode={() => setDisplayKioskMode((v) => !v)}
+            autoSync={settings.autoSync}
+            lastSyncedAt={lastSyncedAt}
+            isPolling={isDisplayPolling}
+            onManualRefresh={() => pollDisplayOrders({ manual: true })}
           />
         )}
 

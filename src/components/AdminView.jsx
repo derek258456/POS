@@ -24,9 +24,16 @@ import {
   UserPlus,
   RefreshCw,
   X,
+  Printer,
+  Download,
+  Calculator,
 } from 'lucide-react';
 import { formatHKD, formatTimeOnly, roundCurrency } from '../utils/format.js';
 import { validateGasUrl } from '../services/api.js';
+import {
+  exportDailySettlementCsv,
+  printClosingReconciliationSlip,
+} from '../utils/exportReport.js';
 import ConfirmModal from './ConfirmModal.jsx';
 
 export default function AdminView({
@@ -162,20 +169,46 @@ export default function AdminView({
       members.reduce((s, m) => s + Number(m.balance || 0), 0)
     );
 
-    // 各小食品項銷量排行榜
+    // 建立目前餐單成本價對照表（若舊訂單明細未記錄下單時成本價，回退使用目前後台成本價）
+    const menuCostById = {};
+    const menuCostByName = {};
+    menu.forEach((m) => {
+      const c = roundCurrency(m.costPrice || 0);
+      if (m.id) menuCostById[m.id] = c;
+      if (m.name) menuCostByName[m.name] = c;
+    });
+
+    // 各小食品項銷量排行榜 + 今日總成本與預估淨毛利
     const itemSalesMap = {};
+    let totalCost = 0;
+
     validOrders.forEach((order) => {
       (order.items || []).forEach((it) => {
         const key = it.name || it.id;
+        const qty = Number(it.qty || 0);
+        const rev = roundCurrency(Number(it.subtotal || it.price * qty || 0));
+        const unitCost =
+          Number(it.costPrice || 0) > 0
+            ? roundCurrency(it.costPrice)
+            : menuCostById[it.id] ?? menuCostByName[it.name] ?? 0;
+        const itemCost = roundCurrency(unitCost * qty);
+        totalCost = roundCurrency(totalCost + itemCost);
+
         if (!itemSalesMap[key]) {
-          itemSalesMap[key] = { name: it.name || it.id, qty: 0, revenue: 0 };
+          itemSalesMap[key] = { name: it.name || it.id, qty: 0, revenue: 0, cost: 0, profit: 0 };
         }
-        itemSalesMap[key].qty += Number(it.qty || 0);
-        itemSalesMap[key].revenue = roundCurrency(
-          itemSalesMap[key].revenue + Number(it.subtotal || it.price * it.qty || 0)
+        itemSalesMap[key].qty += qty;
+        itemSalesMap[key].revenue = roundCurrency(itemSalesMap[key].revenue + rev);
+        itemSalesMap[key].cost = roundCurrency(itemSalesMap[key].cost + itemCost);
+        itemSalesMap[key].profit = roundCurrency(
+          itemSalesMap[key].revenue - itemSalesMap[key].cost
         );
       });
     });
+
+    const grossProfit = roundCurrency(totalRevenue - totalCost);
+    const grossMarginPct =
+      totalRevenue > 0 ? Math.round((grossProfit / totalRevenue) * 100) : 0;
 
     const leaderboard = Object.values(itemSalesMap).sort((a, b) => {
       if (b.qty !== a.qty) return b.qty - a.qty;
@@ -189,6 +222,9 @@ export default function AdminView({
       completedCount,
       voidedCount,
       totalRevenue,
+      totalCost,
+      grossProfit,
+      grossMarginPct,
       memberDeductionTotal,
       guestCashTotal,
       cashTopupTotal,
@@ -196,7 +232,7 @@ export default function AdminView({
       totalRemainingMemberBalance,
       leaderboard,
     };
-  }, [todayOrders, todayLogs, members]);
+  }, [todayOrders, todayLogs, members, menu]);
 
   /* ==================== 2. 訂單管理篩選 ==================== */
   const filteredOrders = useMemo(() => {
@@ -496,8 +532,45 @@ export default function AdminView({
       {/* ==================== 1. 即時營收對帳儀表板 ==================== */}
       {activeTab === 'dashboard' && (
         <div className="space-y-4">
-          {/* 五大核心財務卡片 */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3.5">
+          {/* 收市結算匯出與列印操作列 */}
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-black text-slate-900">今日營收與成本毛利即時結算</h2>
+              <p className="text-xs text-slate-500">
+                可一鍵列印收市對帳單（或另存 PDF）及匯出完整本日結算 CSV 報表
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  printClosingReconciliationSlip({ stats, membersCount: members.length })
+                }
+                className="min-h-[48px] px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 font-black text-sm flex items-center gap-2 shadow-sm transition"
+              >
+                <Printer className="w-4 h-4" />
+                <span>一鍵列印收市對帳單</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportDailySettlementCsv({
+                    stats,
+                    todayOrders,
+                    todayLogs,
+                    membersCount: members.length,
+                  })
+                }
+                className="min-h-[48px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center gap-2 shadow-sm transition"
+              >
+                <Download className="w-4 h-4" />
+                <span>匯出本日結算（CSV）</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 六大核心財務與毛利卡片 */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
             <div className="bg-slate-900 text-white rounded-3xl p-5 shadow-sm flex flex-col justify-between">
               <div className="flex items-center justify-between text-slate-300">
                 <span className="text-sm font-bold">今日總營業額</span>
@@ -509,6 +582,30 @@ export default function AdminView({
                 </div>
                 <div className="text-xs text-slate-400 mt-1">
                   有效訂單 {stats.validOrdersCount} 單（已作廢 {stats.voidedCount} 單）
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-indigo-950 text-white rounded-3xl p-5 shadow-sm flex flex-col justify-between border border-indigo-800">
+              <div className="flex items-center justify-between text-indigo-200">
+                <span className="text-sm font-bold">預估淨毛利</span>
+                <Calculator className="w-5 h-5 text-emerald-400" />
+              </div>
+              <div className="mt-3">
+                <div className="flex items-baseline gap-2 flex-wrap">
+                  <span
+                    className={`text-3xl font-black ${
+                      stats.grossProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {formatHKD(stats.grossProfit)}
+                  </span>
+                  <span className="text-xs font-black px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                    毛利率 {stats.grossMarginPct}%
+                  </span>
+                </div>
+                <div className="text-xs text-indigo-200/80 mt-1">
+                  今日總成本 {formatHKD(stats.totalCost)}
                 </div>
               </div>
             </div>
@@ -608,8 +705,11 @@ export default function AdminView({
                           </div>
                           <div className="flex items-center gap-3 shrink-0">
                             <span className="font-black text-slate-900">{row.qty} 份</span>
-                            <span className="text-sm font-bold text-emerald-700 w-24 text-right">
+                            <span className="text-sm font-bold text-slate-700 w-20 text-right">
                               {formatHKD(row.revenue)}
+                            </span>
+                            <span className="text-xs font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg w-24 text-right hidden sm:inline-block">
+                              利 {formatHKD(row.profit)}
                             </span>
                           </div>
                         </div>
@@ -758,7 +858,12 @@ export default function AdminView({
                           <div className="text-xs font-mono text-slate-400">{order.memberId}</div>
                         </td>
                         <td className="py-3.5 px-3 max-w-xs font-medium text-slate-700">
-                          {order.itemsText}
+                          <div>{order.itemsText}</div>
+                          {order.note && (
+                            <div className="mt-1 inline-block px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-black">
+                              📝 備註：{order.note}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-3">
                           <div className="font-black text-base text-slate-900">
@@ -1404,6 +1509,11 @@ export default function AdminView({
                                   <div className="text-sm font-bold text-slate-700">
                                     {order.itemsText}
                                   </div>
+                                  {order.note && (
+                                    <div className="inline-block px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-black">
+                                      📝 備註：{order.note}
+                                    </div>
+                                  )}
                                 </div>
 
                                 <div className="flex items-center gap-2.5 shrink-0">

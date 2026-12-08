@@ -101,6 +101,7 @@ function createSeedDatabase() {
       paymentMethod: '儲值扣款',
       status: '待出餐',
       completedTime: '',
+      note: '少冰、少甜',
     },
     {
       pickupNo: '#003',
@@ -115,6 +116,7 @@ function createSeedDatabase() {
       paymentMethod: '訪客現金',
       status: '待出餐',
       completedTime: '',
+      note: '走辣、分開裝',
     },
   ];
 
@@ -146,6 +148,7 @@ function loadDb() {
         parsed.orders = (parsed.orders || []).map((o, idx) => ({
           ...o,
           globalOrderNo: Math.floor(Number(o.globalOrderNo || 0)) || idx + 1,
+          note: String(o.note || '').trim(),
           items: (o.items || []).map((it) => ({ ...it, done: Boolean(it.done) })),
         }));
         return parsed;
@@ -279,6 +282,40 @@ export const demoStore = {
     };
   },
 
+  async getDisplayOrders() {
+    await delay(80);
+    const db = loadDb();
+    const todayStr = getTodayDateStr();
+    const todayList = db.orders.filter((o) => String(o.orderTime || '').startsWith(todayStr));
+    const preparingOrders = todayList
+      .filter((o) => o.status === '待出餐')
+      .map((o) => ({
+        pickupNo: o.pickupNo,
+        globalOrderNo: o.globalOrderNo,
+        orderTime: o.orderTime,
+        completedTime: o.completedTime,
+        status: o.status,
+      }));
+    const readyOrders = todayList
+      .filter((o) => o.status === '已出餐')
+      .map((o) => ({
+        pickupNo: o.pickupNo,
+        globalOrderNo: o.globalOrderNo,
+        orderTime: o.orderTime,
+        completedTime: o.completedTime,
+        status: o.status,
+      }))
+      .sort((a, b) =>
+        String(b.completedTime || b.orderTime).localeCompare(String(a.completedTime || a.orderTime))
+      )
+      .slice(0, 12);
+    return {
+      preparingOrders,
+      readyOrders,
+      serverTime: formatDateTime(new Date()),
+    };
+  },
+
   async createOrder(payload) {
     await delay(260);
     const db = loadDb();
@@ -363,6 +400,7 @@ export const demoStore = {
       db.logs.push(newLog);
     }
 
+    const orderNote = String(payload.note || '').trim();
     const itemsText = orderItems.map((it) => `${it.name}x${it.qty}`).join(', ');
     const order = {
       pickupNo,
@@ -377,6 +415,7 @@ export const demoStore = {
       paymentMethod,
       status: '待出餐',
       completedTime: '',
+      note: orderNote,
     };
     db.orders.push(order);
     saveDb(db);

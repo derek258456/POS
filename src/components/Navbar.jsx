@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Settings,
   Store,
+  Tv,
 } from 'lucide-react';
 
 export default function Navbar({
@@ -24,9 +25,10 @@ export default function Navbar({
   onOpenSettings,
 }) {
   const tabs = [
-    { id: 'pos', label: '點餐收銀台', shortLabel: '點餐 POS', icon: ShoppingBag },
-    { id: 'kitchen', label: '廚房出餐區', shortLabel: '廚房 KDS', icon: ChefHat, badge: pendingCount },
-    { id: 'admin', label: '結算與後台', shortLabel: '管理後台', icon: BarChart3 },
+    { id: 'pos', label: '點餐收銀台', shortLabel: '點餐', icon: ShoppingBag },
+    { id: 'kitchen', label: '廚房出餐區', shortLabel: '廚房', icon: ChefHat, badge: pendingCount },
+    { id: 'display', label: '叫號螢幕', shortLabel: '叫號', icon: Tv },
+    { id: 'admin', label: '結算與後台', shortLabel: '後台', icon: BarChart3 },
   ];
 
   const statusConfig = {
@@ -107,7 +109,7 @@ export default function Navbar({
             onClick={onToggleAutoSync}
             title={
               autoSync
-                ? `已開啟自動同步（每 ${role === 'kitchen' ? 4 : autoSyncIntervalSec} 秒），點擊可暫停。上次同步：${lastSyncedAt || '--:--:--'}`
+                ? `已開啟自動同步（每 ${role === 'kitchen' || role === 'display' ? 4 : autoSyncIntervalSec} 秒），點擊可暫停。上次同步：${lastSyncedAt || '--:--:--'}`
                 : `自動同步已暫停，點擊可開啟。上次同步：${lastSyncedAt || '--:--:--'}`
             }
             className={`min-h-[48px] px-2.5 sm:px-3 rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-1.5 transition whitespace-nowrap ${
@@ -122,10 +124,12 @@ export default function Navbar({
               }`}
             />
             <span className="hidden lg:inline">
-              {autoSync ? `自動同步 ${role === 'kitchen' ? 4 : autoSyncIntervalSec}s` : '自動同步：關'}
+              {autoSync
+                ? `自動同步 ${role === 'kitchen' || role === 'display' ? 4 : autoSyncIntervalSec}s`
+                : '自動同步：關'}
             </span>
             <span className="lg:hidden">
-              {autoSync ? `${role === 'kitchen' ? 4 : autoSyncIntervalSec}s` : '停'}
+              {autoSync ? `${role === 'kitchen' || role === 'display' ? 4 : autoSyncIntervalSec}s` : '停'}
             </span>
           </button>
 

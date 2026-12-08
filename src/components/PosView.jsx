@@ -17,6 +17,7 @@ import {
   RotateCcw,
   History,
   Clock,
+  MessageSquareText,
 } from 'lucide-react';
 import {
   formatHKD,
@@ -25,6 +26,8 @@ import {
   roundCurrency,
 } from '../utils/format.js';
 import ConfirmModal from './ConfirmModal.jsx';
+
+const QUICK_FLAVOR_TAGS = ['走辣', '加辣', '少冰', '走冰', '少甜', '走醬', '分開裝'];
 
 export default function PosView({
   menu,
@@ -40,6 +43,7 @@ export default function PosView({
   const [memberSearch, setMemberSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('全部');
   const [cart, setCart] = useState([]); // [{ id, qty }]
+  const [orderNote, setOrderNote] = useState('');
   const [cashReceived, setCashReceived] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [ordersModalOpen, setOrdersModalOpen] = useState(false);
@@ -191,7 +195,21 @@ export default function PosView({
 
   const clearCart = () => {
     setCart([]);
+    setOrderNote('');
     setCashReceived('');
+  };
+
+  const toggleFlavorTag = (tag) => {
+    setOrderNote((prev) => {
+      const parts = prev
+        .split(/[、,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parts.includes(tag)) {
+        return parts.filter((s) => s !== tag).join('、');
+      }
+      return [...parts, tag].join('、');
+    });
   };
 
   const handleMemberSearchKeyDown = (e) => {
@@ -210,8 +228,10 @@ export default function PosView({
         paymentMethod: paymentMode,
         memberId: isMemberMode ? selectedMember.id : 'GUEST',
         items: cartDetails.map((it) => ({ id: it.id, qty: it.qty })),
+        note: orderNote.trim(),
       });
       setCart([]);
+      setOrderNote('');
       setCashReceived('');
     } catch (err) {
       // 錯誤訊息已由 App.jsx Toast 提示，保留購物車供收銀員調整
@@ -702,6 +722,58 @@ export default function PosView({
           )}
         </div>
 
+        {/* 訂單備註與快捷口味標籤（POS → KDS 醒目顯示） */}
+        {cartDetails.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+              <span className="inline-flex items-center gap-1">
+                <MessageSquareText className="w-3.5 h-3.5 text-amber-600" />
+                <span>訂單備註 / 口味標籤（同步顯示於廚房）</span>
+              </span>
+              {orderNote && (
+                <button
+                  type="button"
+                  onClick={() => setOrderNote('')}
+                  className="text-rose-500 hover:underline"
+                >
+                  清除
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_FLAVOR_TAGS.map((tag) => {
+                const active = orderNote
+                  .split(/[、,，]/)
+                  .map((s) => s.trim())
+                  .includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => toggleFlavorTag(tag)}
+                    className={`min-h-[36px] px-2.5 rounded-xl text-xs font-black border transition ${
+                      active
+                        ? 'bg-amber-400 border-amber-500 text-slate-950 shadow-sm'
+                        : 'bg-amber-50/70 border-amber-200 text-amber-900 hover:bg-amber-100'
+                    }`}
+                  >
+                    {active ? `✓ ${tag}` : `+ ${tag}`}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="text"
+              value={orderNote}
+              onChange={(e) => setOrderNote(e.target.value)}
+              disabled={submitting}
+              placeholder="自訂備註（例如：魚蛋走辣、凍檸茶少冰...）"
+              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-100 outline-none text-sm font-medium"
+            />
+          </div>
+        )}
+
         {/* 訪客現金找續小幫手（選填） */}
         {!isMemberMode && cartTotal > 0 && (
           <div className="pt-3 border-t border-slate-100 space-y-2">
@@ -881,6 +953,12 @@ export default function PosView({
                           </span>
                         </div>
                         <div className="text-sm font-bold text-slate-700">{order.itemsText}</div>
+                        {order.note && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-black">
+                            <MessageSquareText className="w-3.5 h-3.5" />
+                            <span>備註：{order.note}</span>
+                          </div>
+                        )}
                         <div className="text-xs text-slate-500">
                           {order.memberName} ({order.memberId})・{order.paymentMethod}・
                           <span className="font-black text-slate-900">

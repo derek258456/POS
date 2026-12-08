@@ -206,6 +206,13 @@ export const api = {
     return gasGet(settings.gasUrl, 'getPendingOrders');
   },
 
+  async getDisplayOrders(settings) {
+    if (isUsingDemoMode(settings)) {
+      return demoStore.getDisplayOrders();
+    }
+    return gasGet(settings.gasUrl, 'getDisplayOrders');
+  },
+
   async getMemberHistory(settings, memberId) {
     if (isUsingDemoMode(settings)) {
       return demoStore.getMemberHistory(memberId);

@@ -40,6 +40,7 @@ const HEADERS = {
     '訂單狀態',
     '出餐時間',
     '累計單號',
+    '備註',
   ],
   LOGS: ['流水號', '時間', '會員編號', '會員姓名', '交易類型', '變動金額', '交易後餘額', '備註'],
 };
@@ -73,7 +74,7 @@ function setupDatabase() {
     100, 100, 180, 90, 100, 100, 95,
   ]);
   const ordersSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.ORDERS, HEADERS.ORDERS, '#7c2d12', [
-    100, 175, 100, 110, 260, 280, 95, 115, 100, 175, 95,
+    100, 175, 100, 110, 260, 280, 95, 115, 100, 175, 95, 180,
   ]);
   const logsSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.LOGS, HEADERS.LOGS, '#4c1d95', [
     150, 175, 100, 110, 110, 100, 110, 220,
@@ -93,6 +94,7 @@ function setupDatabase() {
   ordersSheet.getRange('G2:G1000').setNumberFormat('0.00');
   ordersSheet.getRange('H2:J1000').setNumberFormat('@');
   ordersSheet.getRange('K2:K1000').setNumberFormat('0');
+  ordersSheet.getRange('L2:L1000').setNumberFormat('@');
 
   logsSheet.getRange('A2:E1000').setNumberFormat('@');
   logsSheet.getRange('F2:G1000').setNumberFormat('0.00');
@@ -266,6 +268,13 @@ function doGet(e) {
       return jsonResponse({
         ok: true,
         data: handleGetPendingOrders(),
+      });
+    }
+
+    if (action === 'getDisplayOrders') {
+      return jsonResponse({
+        ok: true,
+        data: handleGetDisplayOrders(),
       });
     }
 
@@ -452,6 +461,47 @@ function handleGetPendingOrders() {
   };
 }
 
+/**
+ * GET ?action=getDisplayOrders
+ * 專供「顧客叫號取餐螢幕」使用：僅回傳取餐編號與狀態，不外洩任何顧客姓名、電話或金額
+ */
+function handleGetDisplayOrders() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const todayStr = getTodayDateStr();
+  const allOrders = readOrders(ss);
+
+  const preparingOrders = [];
+  const readyOrders = [];
+
+  for (let i = 0; i < allOrders.length; i++) {
+    const o = allOrders[i];
+    if (!isDateMatching(o.orderTime, todayStr)) continue;
+    const safeItem = {
+      pickupNo: o.pickupNo,
+      globalOrderNo: o.globalOrderNo,
+      orderTime: o.orderTime,
+      completedTime: o.completedTime,
+      status: o.status,
+    };
+    if (o.status === '待出餐') {
+      preparingOrders.push(safeItem);
+    } else if (o.status === '已出餐') {
+      readyOrders.push(safeItem);
+    }
+  }
+
+  // 請取餐依完成時間由新到舊排列，取最新 12 單
+  readyOrders.sort(function (a, b) {
+    return String(b.completedTime || b.orderTime).localeCompare(String(a.completedTime || a.orderTime));
+  });
+
+  return {
+    preparingOrders: preparingOrders,
+    readyOrders: readyOrders.slice(0, 12),
+    serverTime: formatDateTime(new Date()),
+  };
+}
+
 /* ============================================================================
  * 寫入類 API 實作（全部於 ScriptLock 排他鎖定內執行）
  * ============================================================================ */
@@ -624,6 +674,7 @@ function handleCreateOrder(payload) {
   }
 
   // 3. 寫入訂單紀錄
+  const orderNote = String(payload.note || '').trim();
   const itemsText = orderItems
     .map(function (it) {
       return it.name + 'x' + it.qty;
@@ -645,6 +696,7 @@ function handleCreateOrder(payload) {
     '待出餐',
     '',
     globalOrderNo,
+    sanitizeCellText(orderNote),
   ];
   const nextOrderRowIdx = ordersSheet.getLastRow() + 1;
   ordersSheet.getRange(nextOrderRowIdx, 1, 1, orderRow.length).setValues([orderRow]);
@@ -652,6 +704,7 @@ function handleCreateOrder(payload) {
   ordersSheet.getRange(nextOrderRowIdx, 7).setNumberFormat('0.00');
   ordersSheet.getRange(nextOrderRowIdx, 8, 1, 3).setNumberFormat('@');
   ordersSheet.getRange(nextOrderRowIdx, 11).setNumberFormat('0');
+  ordersSheet.getRange(nextOrderRowIdx, 12).setNumberFormat('@');
 
   const createdOrder = {
     pickupNo: pickupNo,
@@ -666,6 +719,7 @@ function handleCreateOrder(payload) {
     paymentMethod: paymentMethod,
     status: '待出餐',
     completedTime: '',
+    note: orderNote,
   };
 
   return {
@@ -1231,6 +1285,7 @@ function readOrders(ss) {
       paymentMethod: String(row[7] || ''),
       status: String(row[8] || ''),
       completedTime: formatCellDateTime(row[9]),
+      note: String(row[11] || '').trim(),
     });
   }
   return list;
@@ -1301,6 +1356,7 @@ function findOrderRow(ordersSheet, pickupNo, orderTime) {
           paymentMethod: String(row[7] || ''),
           status: String(row[8] || ''),
           completedTime: formatCellDateTime(row[9]),
+          note: String(row[11] || '').trim(),
         },
       };
     }
@@ -1369,6 +1425,20 @@ function ensureOrderGlobalHeader(ordersSheet) {
       .setVerticalAlignment('middle');
     ordersSheet.setColumnWidth(11, 95);
     ordersSheet.getRange('K2:K1000').setNumberFormat('0');
+  }
+  const noteHeaderVal = String(ordersSheet.getRange(1, 12).getValue() || '').trim();
+  if (!noteHeaderVal) {
+    ordersSheet
+      .getRange(1, 12)
+      .setValue('備註')
+      .setBackground('#7c2d12')
+      .setFontColor('#ffffff')
+      .setFontWeight('bold')
+      .setFontSize(11)
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    ordersSheet.setColumnWidth(12, 180);
+    ordersSheet.getRange('L2:L1000').setNumberFormat('@');
   }
 }
 
