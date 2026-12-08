@@ -389,7 +389,7 @@ export default function DisplayView({
                 {otherReady.length > 0 && (
                   <div className="space-y-2.5">
                     <div className="text-xs font-bold text-emerald-300/80 uppercase tracking-wider px-1">
-                      請盡快領取（點擊「已取餐」可個別清除）
+                      請盡快領取（點擊「清除」可個別隱藏已取餐號碼）
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                       {otherReady.map((order) => (
@@ -410,22 +410,22 @@ export default function DisplayView({
                               {order.itemsText}
                             </div>
                           )}
-                          <div className="w-full flex flex-col gap-1.5 mt-1">
+                          <div className="w-full grid grid-cols-2 gap-1.5 mt-1">
                             <button
                               type="button"
                               onClick={() => setDetailOrder(order)}
-                              className="w-full min-h-[36px] px-2.5 rounded-xl bg-emerald-950/70 hover:bg-emerald-950 text-emerald-100 border border-emerald-500/40 font-bold text-xs flex items-center justify-center gap-1 transition"
+                              className="min-h-[38px] px-2 rounded-xl bg-emerald-950/70 hover:bg-emerald-950 text-emerald-100 border border-emerald-500/40 font-bold text-xs flex items-center justify-center gap-1 transition whitespace-nowrap"
                             >
-                              <FileText className="w-3.5 h-3.5" />
-                              <span>檢視詳情</span>
+                              <FileText className="w-3.5 h-3.5 shrink-0" />
+                              <span>詳情</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleDismissOrder(order)}
-                              className="w-full min-h-[38px] px-2.5 rounded-xl bg-emerald-700/80 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs flex items-center justify-center gap-1 transition"
+                              className="min-h-[38px] px-2 rounded-xl bg-emerald-700/80 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs flex items-center justify-center gap-1 transition whitespace-nowrap"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>已取餐・清除</span>
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                              <span>清除</span>
                             </button>
                           </div>
                         </div>
