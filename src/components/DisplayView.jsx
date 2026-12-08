@@ -245,11 +245,16 @@ export default function DisplayView({
                 {preparingOrders.map((order) => (
                   <div
                     key={`${order.pickupNo}-${order.orderTime}`}
-                    className="rounded-2xl bg-slate-800/90 border border-slate-700 py-5 px-3 text-center shadow-inner"
+                    className="rounded-2xl bg-slate-800/90 border border-slate-700 py-4 px-3 text-center shadow-inner flex flex-col items-center justify-center gap-1"
                   >
-                    <div className="text-4xl sm:text-5xl font-black tracking-tight text-amber-300">
+                    <div className="text-4xl sm:text-5xl font-black tracking-tight text-amber-300 leading-none">
                       {order.pickupNo}
                     </div>
+                    {order.memberName && (
+                      <div className="text-sm sm:text-base font-bold text-slate-200 truncate max-w-full pt-1">
+                        {order.memberName}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -326,9 +331,14 @@ export default function DisplayView({
                     <BellRing className="w-5 h-5 animate-bounce" />
                     <span>最新叫號・請前往取餐口取餐</span>
                   </div>
-                  <div className="text-8xl sm:text-9xl font-black tracking-tight my-3 drop-shadow">
+                  <div className="text-8xl sm:text-9xl font-black tracking-tight my-2 drop-shadow">
                     {latestReady.pickupNo}
                   </div>
+                  {latestReady.memberName && (
+                    <div className="text-2xl sm:text-3xl font-black text-emerald-50 tracking-wide mb-2 drop-shadow-sm">
+                      {latestReady.memberName}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-center gap-3 mt-2">
                     {latestReady.completedTime && (
                       <div className="text-sm font-mono font-bold text-emerald-100">
@@ -358,9 +368,14 @@ export default function DisplayView({
                           key={`${order.pickupNo}-${order.orderTime}`}
                           className="rounded-2xl bg-emerald-900/70 border border-emerald-500/40 p-3 text-center flex flex-col items-center justify-between gap-2"
                         >
-                          <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-200 pt-1">
+                          <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-200 pt-1 leading-none">
                             {order.pickupNo}
                           </div>
+                          {order.memberName && (
+                            <div className="text-sm sm:text-base font-bold text-emerald-50 truncate max-w-full">
+                              {order.memberName}
+                            </div>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleDismissOrder(order)}
