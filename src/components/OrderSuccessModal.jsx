@@ -38,7 +38,7 @@ export default function OrderSuccessModal({ result, onClose }) {
           {order.globalOrderNo > 0 && (
             <div className="mb-2.5">
               <span className="inline-block px-3 py-0.5 rounded-full bg-black/20 text-emerald-100 text-xs font-mono font-bold">
-                有史以來累計第 {order.globalOrderNo} 單
+                歷史累計第 {order.globalOrderNo} 單
               </span>
             </div>
           )}

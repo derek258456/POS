@@ -355,7 +355,7 @@ function handleGetInitData() {
     return isDateMatching(l.time, todayStr);
   });
 
-  // 統計每位會員有史以來累計消費額與訂單數（供後台會員列表即時顯示）
+  // 統計每位會員歷史累計消費額與訂單數（供後台會員列表即時顯示）
   const memberStats = {};
   allOrders.forEach(function (o) {
     if (!o.memberId || o.memberId === 'GUEST') return;
@@ -386,7 +386,7 @@ function handleGetInitData() {
 
 /**
  * GET ?action=getMemberHistory&memberId=M001
- * 回傳指定會員有史以來所有訂單紀錄、個人儲值扣款流水與總消費統計
+ * 回傳指定會員歷史所有訂單紀錄、個人儲值扣款流水與總消費統計
  */
 function handleGetMemberHistory(memberId) {
   if (!memberId) {
@@ -627,7 +627,7 @@ function handleCreateOrder(payload) {
   const nowStr = formatDateTime(new Date());
   const todayStr = getTodayDateStr();
 
-  // 產生今日遞增取餐編號（#001, #002, ...）與有史以來累計單號
+  // 產生今日遞增取餐編號（#001, #002, ...）與歷史累計單號
   ensureOrderGlobalHeader(ordersSheet);
   const nextSeq = getNextDailyOrderSequence(ordersSheet, todayStr);
   const pickupNo = '#' + padNumber(nextSeq, 3);

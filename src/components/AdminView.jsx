@@ -1241,12 +1241,12 @@ export default function AdminView({
       {/* ==================== 4. 會員與流水帳 ==================== */}
       {activeTab === 'members' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          {/* 左側：會員清單（點擊選擇會員查看有史以來訂單歷史與總消費額） */}
+          {/* 左側：會員清單（點擊選擇會員查看歷史訂單與歷史總消費額） */}
           <div className="xl:col-span-5 bg-white rounded-3xl shadow-sm border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-lg font-black text-slate-900">會員儲值名單 ({members.length})</h3>
-                <p className="text-xs text-slate-500">點擊會員可查看歷史訂單與有史以來總消費額</p>
+                <p className="text-xs text-slate-500">點擊會員可查看歷史訂單與歷史總消費額</p>
               </div>
               <button
                 type="button"
@@ -1333,7 +1333,7 @@ export default function AdminView({
             </div>
           </div>
 
-          {/* 右側：選定會員的歷史訂單與有史以來總消費額 OR 今日全部流水帳 */}
+          {/* 右側：選定會員的歷史訂單與歷史總消費額 OR 今日全部流水帳 */}
           <div className="xl:col-span-7 bg-white rounded-3xl shadow-sm border border-slate-200 p-5 space-y-4">
             {selectedHistoryMemberId ? (
               <>
@@ -1357,7 +1357,7 @@ export default function AdminView({
                       )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      完整跨日會員訂單歷史與有史以來累計消費統計
+                      完整跨日會員訂單紀錄與歷史累計消費統計
                     </p>
                   </div>
 
@@ -1396,10 +1396,10 @@ export default function AdminView({
                   </div>
                 ) : memberHistory ? (
                   <>
-                    {/* 會員四大有史以來統計卡 */}
+                    {/* 會員四大歷史統計卡 */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
                       <div className="p-3.5 rounded-2xl bg-slate-900 text-white">
-                        <div className="text-[11px] font-bold text-slate-300">有史以來總消費額</div>
+                        <div className="text-[11px] font-bold text-slate-300">歷史總消費額</div>
                         <div className="text-2xl font-black text-amber-400 mt-1">
                           {formatHKD(memberHistory.lifetimeSpend)}
                         </div>
@@ -1416,7 +1416,7 @@ export default function AdminView({
                         )}
                       </div>
                       <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
-                        <div className="text-[11px] font-bold text-emerald-700">有史以來累計儲值</div>
+                        <div className="text-[11px] font-bold text-emerald-700">歷史累計儲值</div>
                         <div className="text-2xl font-black text-emerald-900 mt-1">
                           {formatHKD(memberHistory.lifetimeTopup)}
                         </div>
@@ -1443,7 +1443,7 @@ export default function AdminView({
                             : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                         }`}
                       >
-                        有史以來訂單歷史 ({memberHistory.orders.length})
+                        歷史訂單 ({memberHistory.orders.length})
                       </button>
                       <button
                         type="button"
