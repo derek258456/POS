@@ -32,6 +32,7 @@ export default function AdminView({
   tabRequest,
   menu,
   members,
+  memberStats = {},
   todayOrders,
   todayLogs,
   settings,
@@ -41,6 +42,7 @@ export default function AdminView({
   isSyncing,
   onManualSync,
   onUpdateAutoSyncConfig,
+  onFetchMemberHistory,
   onSaveSettings,
   onTestConnection,
   onResetDemo,
@@ -73,12 +75,18 @@ export default function AdminView({
     category: '小食',
     name: '',
     price: '',
+    costPrice: '',
     stock: '30',
   });
   const [addingItem, setAddingItem] = useState(false);
 
-  // 會員搜尋
+  // 會員搜尋與歷史查詢
   const [memberQuery, setMemberQuery] = useState('');
+  const [selectedHistoryMemberId, setSelectedHistoryMemberId] = useState('');
+  const [memberHistory, setMemberHistory] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [historySubTab, setHistorySubTab] = useState('orders'); // 'orders' | 'logs'
 
   // 系統設定表單
   const [gasUrlInput, setGasUrlInput] = useState(settings.gasUrl || '');
@@ -107,6 +115,7 @@ export default function AdminView({
             category: m.category,
             name: m.name,
             price: String(m.price),
+            costPrice: String(m.costPrice ?? 0),
             stock: String(m.stock),
             active: Boolean(m.active),
           };
@@ -215,12 +224,39 @@ export default function AdminView({
     );
   }, [members, memberQuery]);
 
+  const loadMemberHistory = async (memberId) => {
+    if (!memberId || !onFetchMemberHistory) return;
+    setSelectedHistoryMemberId(memberId);
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const data = await onFetchMemberHistory(memberId);
+      setMemberHistory(data);
+    } catch (err) {
+      setHistoryError(err?.message || '讀取會員歷史紀錄失敗');
+      setMemberHistory(null);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  // 當訂單或會員資料更新時，若正在查看某位會員的歷史檔案，自動重新抓取最新資料
+  useEffect(() => {
+    if (activeTab === 'members' && selectedHistoryMemberId) {
+      loadMemberHistory(selectedHistoryMemberId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [todayOrders.length, todayLogs.length]);
+
   const handleConfirmVoid = async () => {
     if (!voidTarget) return;
     setVoidLoading(true);
     try {
       await onVoidOrder(voidTarget);
       setVoidTarget(null);
+      if (selectedHistoryMemberId) {
+        loadMemberHistory(selectedHistoryMemberId);
+      }
     } catch (err) {
       // 錯誤訊息已由 App.jsx Toast 提示
     } finally {
@@ -256,6 +292,7 @@ export default function AdminView({
         category: draft.category,
         name: draft.name,
         price: Number(draft.price),
+        costPrice: Number(draft.costPrice || 0),
         stock: Number(draft.stock),
         active: Boolean(draft.active),
       });
@@ -274,10 +311,17 @@ export default function AdminView({
         category: newItemForm.category,
         name: newItemForm.name.trim(),
         price: Number(newItemForm.price || 0),
+        costPrice: Number(newItemForm.costPrice || 0),
         stock: Number(newItemForm.stock || 0),
         active: true,
       });
-      setNewItemForm({ category: newItemForm.category, name: '', price: '', stock: '30' });
+      setNewItemForm({
+        category: newItemForm.category,
+        name: '',
+        price: '',
+        costPrice: '',
+        stock: '30',
+      });
     } finally {
       setAddingItem(false);
     }
@@ -629,7 +673,7 @@ export default function AdminView({
               <table className="w-full text-left border-collapse min-w-[780px]">
                 <thead>
                   <tr className="border-b-2 border-slate-200 text-xs font-black text-slate-500 uppercase">
-                    <th className="py-3 px-3">取餐編號</th>
+                    <th className="py-3 px-3">取餐編號（今日 / 累計）</th>
                     <th className="py-3 px-3">下單 / 出餐時間</th>
                     <th className="py-3 px-3">顧客</th>
                     <th className="py-3 px-3">訂單明細</th>
@@ -647,10 +691,17 @@ export default function AdminView({
                         key={`${order.pickupNo}-${order.orderTime}`}
                         className={isVoided ? 'bg-slate-50/80 text-slate-400' : 'hover:bg-slate-50'}
                       >
-                        <td className="py-3.5 px-3 font-black text-lg text-slate-900">
-                          <span className={isVoided ? 'line-through text-slate-400' : ''}>
-                            {order.pickupNo}
-                          </span>
+                        <td className="py-3.5 px-3">
+                          <div className="font-black text-lg text-slate-900 leading-tight">
+                            <span className={isVoided ? 'line-through text-slate-400' : ''}>
+                              {order.pickupNo}
+                            </span>
+                          </div>
+                          {order.globalOrderNo > 0 && (
+                            <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                              累計第 {order.globalOrderNo} 單
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-3 font-mono text-xs">
                           <div className="font-bold text-slate-700">
@@ -698,10 +749,10 @@ export default function AdminView({
                               className="min-h-[44px] px-3.5 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold text-xs inline-flex items-center gap-1.5 transition"
                             >
                               <RotateCcw className="w-4 h-4" />
-                              <span>作廢並自動退款</span>
+                              <span>取消訂單並退款</span>
                             </button>
                           ) : (
-                            <span className="text-xs font-bold text-slate-400">已退款作廢</span>
+                            <span className="text-xs font-bold text-slate-400">已取消退款</span>
                           )}
                         </td>
                       </tr>
@@ -726,7 +777,7 @@ export default function AdminView({
               <Plus className="w-5 h-5 text-amber-500" />
               <span>新增餐單品項</span>
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
               <select
                 value={newItemForm.category}
                 onChange={(e) => setNewItemForm((f) => ({ ...f, category: e.target.value }))}
@@ -751,7 +802,16 @@ export default function AdminView({
                 step="0.5"
                 value={newItemForm.price}
                 onChange={(e) => setNewItemForm((f) => ({ ...f, price: e.target.value }))}
-                placeholder="單價（HK$）"
+                placeholder="售價（HK$）"
+                className="min-h-[48px] px-3.5 rounded-xl border border-slate-300 text-sm font-bold"
+              />
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                value={newItemForm.costPrice}
+                onChange={(e) => setNewItemForm((f) => ({ ...f, costPrice: e.target.value }))}
+                placeholder="成本價（HK$，僅後台顯示）"
                 className="min-h-[48px] px-3.5 rounded-xl border border-slate-300 text-sm font-bold"
               />
               <input
@@ -781,6 +841,7 @@ export default function AdminView({
                 category: item.category,
                 name: item.name,
                 price: String(item.price),
+                costPrice: String(item.costPrice ?? 0),
                 stock: String(item.stock),
                 active: item.active,
               };
@@ -788,9 +849,15 @@ export default function AdminView({
                 draft.name !== item.name ||
                 draft.category !== item.category ||
                 Number(draft.price) !== Number(item.price) ||
+                Number(draft.costPrice || 0) !== Number(item.costPrice || 0) ||
                 Number(draft.stock) !== Number(item.stock) ||
                 Boolean(draft.active) !== Boolean(item.active);
               const isSaving = savingMenuId === item.id;
+              const draftPriceNum = Number(draft.price || 0);
+              const draftCostNum = Number(draft.costPrice || 0);
+              const unitProfit = roundCurrency(draftPriceNum - draftCostNum);
+              const marginPct =
+                draftPriceNum > 0 ? Math.round((unitProfit / draftPriceNum) * 100) : 0;
 
               return (
                 <div
@@ -838,16 +905,27 @@ export default function AdminView({
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-3 gap-2">
                     <div>
-                      <label className="text-[11px] font-bold text-slate-500">單價（HK$）</label>
+                      <label className="text-[11px] font-bold text-slate-500">售價（HK$）</label>
                       <input
                         type="number"
                         min="0"
                         step="0.5"
                         value={draft.price}
                         onChange={(e) => updateDraft(item.id, { price: e.target.value })}
-                        className="w-full min-h-[44px] mt-1 px-3 rounded-xl border border-slate-300 font-black text-base text-amber-700"
+                        className="w-full min-h-[44px] mt-1 px-2.5 rounded-xl border border-slate-300 font-black text-base text-amber-700"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-500">成本價（HK$）</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={draft.costPrice}
+                        onChange={(e) => updateDraft(item.id, { costPrice: e.target.value })}
+                        className="w-full min-h-[44px] mt-1 px-2.5 rounded-xl border border-slate-300 font-black text-base text-indigo-700"
                       />
                     </div>
                     <div>
@@ -857,9 +935,16 @@ export default function AdminView({
                         min="0"
                         value={draft.stock}
                         onChange={(e) => updateDraft(item.id, { stock: e.target.value })}
-                        className="w-full min-h-[44px] mt-1 px-3 rounded-xl border border-slate-300 font-black text-base text-slate-900"
+                        className="w-full min-h-[44px] mt-1 px-2.5 rounded-xl border border-slate-300 font-black text-base text-slate-900"
                       />
                     </div>
+                  </div>
+
+                  <div className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs font-bold">
+                    <span className="text-slate-500">預估單份毛利（僅後台顯示）</span>
+                    <span className={unitProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                      {formatHKD(unitProfit)}（{marginPct}%）
+                    </span>
                   </div>
 
                   {/* 快速調整庫存觸控按鈕 */}
@@ -903,10 +988,13 @@ export default function AdminView({
       {/* ==================== 4. 會員與流水帳 ==================== */}
       {activeTab === 'members' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          {/* 左側：會員清單 */}
-          <div className="xl:col-span-6 bg-white rounded-3xl shadow-sm border border-slate-200 p-5 space-y-4">
+          {/* 左側：會員清單（點擊選擇會員查看有史以來訂單歷史與總消費額） */}
+          <div className="xl:col-span-5 bg-white rounded-3xl shadow-sm border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-lg font-black text-slate-900">會員儲值名單 ({members.length})</h3>
+              <div>
+                <h3 className="text-lg font-black text-slate-900">會員儲值名單 ({members.length})</h3>
+                <p className="text-xs text-slate-500">點擊會員可查看歷史訂單與有史以來總消費額</p>
+              </div>
               <button
                 type="button"
                 onClick={() => onOpenTopupModal(null, 'new')}
@@ -928,99 +1016,395 @@ export default function AdminView({
               />
             </div>
 
-            <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
-              {filteredMembers.map((m) => (
-                <div
-                  key={m.id}
-                  className="p-3.5 rounded-2xl border border-slate-200 hover:bg-slate-50 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="font-black text-slate-900 flex items-center gap-2">
-                      <span>{m.name}</span>
-                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">
-                        {m.id}
-                      </span>
+            <div className="space-y-2 max-h-[580px] overflow-y-auto pr-1">
+              {filteredMembers.map((m) => {
+                const isSelected = selectedHistoryMemberId === m.id;
+                const mStat = memberStats[m.id] || { lifetimeSpend: 0, orderCount: 0 };
+                return (
+                  <div
+                    key={m.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => loadMemberHistory(m.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        loadMemberHistory(m.id);
+                      }
+                    }}
+                    className={`p-3.5 rounded-2xl border-2 cursor-pointer transition flex items-center justify-between gap-3 ${
+                      isSelected
+                        ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-200'
+                        : 'bg-white border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-black text-slate-900 flex items-center gap-2 flex-wrap">
+                        <span>{m.name}</span>
+                        <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                          {m.id}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        電話：{m.phone || '未填'}
+                      </div>
+                      <div className="text-xs font-bold text-indigo-700 mt-1">
+                        累計消費：{formatHKD(mStat.lifetimeSpend)}（{mStat.orderCount} 單）
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
-                      電話：{m.phone || '未填'}・更新：{m.updatedAt || '--'}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right">
+                        <div className="text-[10px] font-bold text-slate-400">餘額</div>
+                        <span
+                          className={`text-base font-black ${
+                            m.balance < 20 ? 'text-amber-600' : 'text-emerald-700'
+                          }`}
+                        >
+                          {formatHKD(m.balance)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenTopupModal(m, 'topup');
+                        }}
+                        className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition"
+                      >
+                        儲值
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <span
-                      className={`text-lg font-black ${
-                        m.balance < 20 ? 'text-amber-600' : 'text-emerald-700'
-                      }`}
-                    >
-                      {formatHKD(m.balance)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onOpenTopupModal(m, 'topup')}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition"
-                    >
-                      儲值
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
-          {/* 右側：今日儲值與扣款流水帳 */}
-          <div className="xl:col-span-6 bg-white rounded-3xl shadow-sm border border-slate-200 p-5 space-y-4">
-            <h3 className="text-lg font-black text-slate-900">
-              今日儲值與扣款流水帳 ({todayLogs.length})
-            </h3>
-            {todayLogs.length === 0 ? (
-              <div className="py-16 text-center text-slate-400 font-bold">今日尚無帳務流水</div>
-            ) : (
-              <div className="space-y-2 max-h-[570px] overflow-y-auto pr-1">
-                {[...todayLogs].reverse().map((log) => {
-                  const isPositive = Number(log.amount) >= 0;
-                  const badgeClass =
-                    log.type === '現金儲值'
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : log.type === '作廢退款'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-slate-200 text-slate-700';
-                  return (
-                    <div
-                      key={log.id}
-                      className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+          {/* 右側：選定會員的歷史訂單與有史以來總消費額 OR 今日全部流水帳 */}
+          <div className="xl:col-span-7 bg-white rounded-3xl shadow-sm border border-slate-200 p-5 space-y-4">
+            {selectedHistoryMemberId ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-xl font-black text-slate-900">
+                        {memberHistory?.member?.name ||
+                          members.find((m) => m.id === selectedHistoryMemberId)?.name ||
+                          selectedHistoryMemberId}
+                      </h3>
+                      <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-600">
+                        {selectedHistoryMemberId}
+                      </span>
+                      {(memberHistory?.member?.phone ||
+                        members.find((m) => m.id === selectedHistoryMemberId)?.phone) && (
+                        <span className="text-xs text-slate-500">
+                          {memberHistory?.member?.phone ||
+                            members.find((m) => m.id === selectedHistoryMemberId)?.phone}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      完整跨日會員訂單歷史與有史以來累計消費統計
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => loadMemberHistory(selectedHistoryMemberId)}
+                      disabled={historyLoading}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`px-2 py-0.5 rounded-lg text-xs font-black ${badgeClass}`}>
-                            {log.type}
-                          </span>
-                          <span className="font-bold text-slate-900 text-sm">
-                            {log.memberName} ({log.memberId})
-                          </span>
-                          <span className="text-xs font-mono text-slate-400">
-                            {formatTimeOnly(log.time)}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-500 mt-1 truncate">
-                          {log.note || '無備註'}
+                      <RefreshCw className={`w-4 h-4 ${historyLoading ? 'animate-spin' : ''}`} />
+                      <span>更新</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedHistoryMemberId('');
+                        setMemberHistory(null);
+                        setHistoryError('');
+                      }}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition"
+                    >
+                      返回今日全部流水帳
+                    </button>
+                  </div>
+                </div>
+
+                {historyLoading && !memberHistory ? (
+                  <div className="py-20 flex flex-col items-center justify-center gap-2 text-slate-500 font-bold">
+                    <Loader2 className="w-8 h-8 animate-spin text-amber-500" />
+                    <span>正在載入會員所有歷史訂單...</span>
+                  </div>
+                ) : historyError ? (
+                  <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-bold">
+                    {historyError}
+                  </div>
+                ) : memberHistory ? (
+                  <>
+                    {/* 會員四大有史以來統計卡 */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <div className="p-3.5 rounded-2xl bg-slate-900 text-white">
+                        <div className="text-[11px] font-bold text-slate-300">有史以來總消費額</div>
+                        <div className="text-2xl font-black text-amber-400 mt-1">
+                          {formatHKD(memberHistory.lifetimeSpend)}
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <div
-                          className={`font-black text-base ${
-                            isPositive ? 'text-emerald-700' : 'text-rose-600'
-                          }`}
-                        >
-                          {isPositive ? '+' : '-'}
-                          {formatHKD(Math.abs(Number(log.amount || 0)))}
+                      <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200">
+                        <div className="text-[11px] font-bold text-indigo-700">歷史有效訂單</div>
+                        <div className="text-2xl font-black text-indigo-950 mt-1">
+                          {memberHistory.validOrderCount} 單
                         </div>
-                        <div className="text-xs text-slate-500">
-                          餘 {formatHKD(log.balanceAfter)}
+                        {memberHistory.voidedOrderCount > 0 && (
+                          <div className="text-[10px] font-bold text-rose-600">
+                            另有 {memberHistory.voidedOrderCount} 單已作廢
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                        <div className="text-[11px] font-bold text-emerald-700">有史以來累計儲值</div>
+                        <div className="text-2xl font-black text-emerald-900 mt-1">
+                          {formatHKD(memberHistory.lifetimeTopup)}
+                        </div>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                        <div className="text-[11px] font-bold text-amber-800">目前可用餘額</div>
+                        <div className="text-2xl font-black text-amber-950 mt-1">
+                          {formatHKD(
+                            members.find((m) => m.id === selectedHistoryMemberId)?.balance ??
+                              memberHistory.member.balance
+                          )}
                         </div>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+
+                    {/* 歷史訂單 vs 個人流水切換 */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setHistorySubTab('orders')}
+                        className={`min-h-[44px] px-4 rounded-xl font-bold text-sm transition ${
+                          historySubTab === 'orders'
+                            ? 'bg-slate-900 text-amber-400'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        有史以來訂單歷史 ({memberHistory.orders.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHistorySubTab('logs')}
+                        className={`min-h-[44px] px-4 rounded-xl font-bold text-sm transition ${
+                          historySubTab === 'logs'
+                            ? 'bg-slate-900 text-amber-400'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        個人儲值扣款流水 ({memberHistory.logs.length})
+                      </button>
+                    </div>
+
+                    {historySubTab === 'orders' ? (
+                      memberHistory.orders.length === 0 ? (
+                        <div className="py-14 text-center text-slate-400 font-bold">
+                          此會員目前尚無任何點餐紀錄
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                          {memberHistory.orders.map((order) => {
+                            const isVoided = order.status === '已作廢';
+                            const isPending = order.status === '待出餐';
+                            return (
+                              <div
+                                key={`${order.pickupNo}-${order.orderTime}`}
+                                className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+                                  isVoided
+                                    ? 'bg-slate-50 border-slate-200 opacity-65'
+                                    : 'bg-white border-slate-200'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span
+                                      className={`text-lg font-black ${
+                                        isVoided ? 'line-through text-slate-400' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {order.pickupNo}
+                                    </span>
+                                    {order.globalOrderNo > 0 && (
+                                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-500">
+                                        累計第 {order.globalOrderNo} 單
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-xs font-black ${
+                                        isVoided
+                                          ? 'bg-rose-100 text-rose-700'
+                                          : isPending
+                                            ? 'bg-amber-100 text-amber-800'
+                                            : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {order.status}
+                                    </span>
+                                    <span className="text-xs font-mono text-slate-400">
+                                      {order.orderTime}
+                                    </span>
+                                  </div>
+                                  <div className="text-sm font-bold text-slate-700">
+                                    {order.itemsText}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2.5 shrink-0">
+                                  <div className="text-right">
+                                    <div
+                                      className={`font-black text-base ${
+                                        isVoided ? 'line-through text-slate-400' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {formatHKD(order.total)}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">
+                                      {order.paymentMethod}
+                                    </div>
+                                  </div>
+                                  {!isVoided && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setVoidTarget(order)}
+                                      className="min-h-[40px] px-3 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold text-xs transition"
+                                    >
+                                      取消退款
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )
+                    ) : memberHistory.logs.length === 0 ? (
+                      <div className="py-14 text-center text-slate-400 font-bold">
+                        此會員目前尚無儲值或扣款流水
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                        {memberHistory.logs.map((log) => {
+                          const isPositive = Number(log.amount) >= 0;
+                          const badgeClass =
+                            log.type === '現金儲值'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : log.type === '作廢退款'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-200 text-slate-700';
+                          return (
+                            <div
+                              key={log.id}
+                              className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className={`px-2 py-0.5 rounded-lg text-xs font-black ${badgeClass}`}>
+                                    {log.type}
+                                  </span>
+                                  <span className="text-xs font-mono text-slate-500">
+                                    {log.time}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-slate-600 mt-1 truncate">
+                                  {log.note || '無備註'}
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div
+                                  className={`font-black text-base ${
+                                    isPositive ? 'text-emerald-700' : 'text-rose-600'
+                                  }`}
+                                >
+                                  {isPositive ? '+' : '-'}
+                                  {formatHKD(Math.abs(Number(log.amount || 0)))}
+                                </div>
+                                <div className="text-xs text-slate-500">
+                                  餘 {formatHKD(log.balanceAfter)}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-lg font-black text-slate-900">
+                    今日儲值與扣款流水帳 ({todayLogs.length})
+                  </h3>
+                  <span className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1 rounded-xl">
+                    👈 點擊左側任一會員可查看完整訂單歷史與總消費額
+                  </span>
+                </div>
+                {todayLogs.length === 0 ? (
+                  <div className="py-16 text-center text-slate-400 font-bold">今日尚無帳務流水</div>
+                ) : (
+                  <div className="space-y-2 max-h-[570px] overflow-y-auto pr-1">
+                    {[...todayLogs].reverse().map((log) => {
+                      const isPositive = Number(log.amount) >= 0;
+                      const badgeClass =
+                        log.type === '現金儲值'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : log.type === '作廢退款'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-200 text-slate-700';
+                      return (
+                        <div
+                          key={log.id}
+                          className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className={`px-2 py-0.5 rounded-lg text-xs font-black ${badgeClass}`}>
+                                {log.type}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => loadMemberHistory(log.memberId)}
+                                className="font-bold text-slate-900 hover:text-amber-700 hover:underline text-sm"
+                              >
+                                {log.memberName} ({log.memberId})
+                              </button>
+                              <span className="text-xs font-mono text-slate-400">
+                                {formatTimeOnly(log.time)}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-500 mt-1 truncate">
+                              {log.note || '無備註'}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div
+                              className={`font-black text-base ${
+                                isPositive ? 'text-emerald-700' : 'text-rose-600'
+                              }`}
+                            >
+                              {isPositive ? '+' : '-'}
+                              {formatHKD(Math.abs(Number(log.amount || 0)))}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              餘 {formatHKD(log.balanceAfter)}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -1328,22 +1712,28 @@ export default function AdminView({
         </div>
       )}
 
-      {/* 作廢退款確認對話框 */}
+      {/* 取消訂單並退款確認對話框 */}
       <ConfirmModal
         open={Boolean(voidTarget)}
         danger
         loading={voidLoading}
-        title={`確認作廢訂單 ${voidTarget?.pickupNo || ''}？`}
+        title={`確認取消訂單 ${voidTarget?.pickupNo || ''} 並返還款項？`}
         description={
           voidTarget
-            ? `餐點內容：${voidTarget.itemsText}\n訂單金額：${formatHKD(voidTarget.total)}（${voidTarget.paymentMethod}）\n\n執行後系統將自動：\n1. 將訂單狀態標記為「已作廢」\n2. 加回所有餐點剩餘庫存${
+            ? `訂單編號：${voidTarget.pickupNo}${
+                voidTarget.globalOrderNo ? `（累計第 ${voidTarget.globalOrderNo} 單）` : ''
+              }\n餐點內容：${voidTarget.itemsText}\n訂單金額：${formatHKD(voidTarget.total)}（${
+                voidTarget.paymentMethod
+              }）\n\n執行後系統將自動：\n1. 將訂單狀態標記為「已作廢」\n2. 加回所有餐點剩餘庫存${
                 voidTarget.paymentMethod === '儲值扣款'
-                  ? `\n3. 退回 ${formatHKD(voidTarget.total)} 至會員「${voidTarget.memberName}」儲值餘額並寫入退款流水帳`
-                  : ''
+                  ? `\n3. 自動退回 ${formatHKD(voidTarget.total)} 至會員「${
+                      voidTarget.memberName
+                    }」儲值餘額並寫入退款流水帳`
+                  : `\n3. 此為訪客現金付款，請現場退還現金 ${formatHKD(voidTarget.total)} 給顧客`
               }`
             : ''
         }
-        confirmText="確認作廢並退款"
+        confirmText="確認取消並退款"
         onConfirm={handleConfirmVoid}
         onCancel={() => !voidLoading && setVoidTarget(null)}
       />

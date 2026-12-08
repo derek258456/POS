@@ -27,7 +27,7 @@ const SHEET_NAMES = {
 
 const HEADERS = {
   MEMBERS: ['會員編號', '姓名', '電話', '儲值餘額', '最後更新時間'],
-  MENU: ['品項編號', '分類', '品項名稱', '單價', '剩餘庫存', '上架狀態'],
+  MENU: ['品項編號', '分類', '品項名稱', '單價', '剩餘庫存', '上架狀態', '成本價'],
   ORDERS: [
     '取餐編號',
     '下單時間',
@@ -39,6 +39,7 @@ const HEADERS = {
     '付款方式',
     '訂單狀態',
     '出餐時間',
+    '累計單號',
   ],
   LOGS: ['流水號', '時間', '會員編號', '會員姓名', '交易類型', '變動金額', '交易後餘額', '備註'],
 };
@@ -69,10 +70,10 @@ function setupDatabase() {
     110, 120, 130, 110, 180,
   ]);
   const menuSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.MENU, HEADERS.MENU, '#065f46', [
-    100, 100, 180, 90, 100, 100,
+    100, 100, 180, 90, 100, 100, 95,
   ]);
   const ordersSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.ORDERS, HEADERS.ORDERS, '#7c2d12', [
-    100, 175, 100, 110, 260, 280, 95, 115, 100, 175,
+    100, 175, 100, 110, 260, 280, 95, 115, 100, 175, 95,
   ]);
   const logsSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.LOGS, HEADERS.LOGS, '#4c1d95', [
     150, 175, 100, 110, 110, 100, 110, 220,
@@ -86,10 +87,12 @@ function setupDatabase() {
   menuSheet.getRange('A2:C1000').setNumberFormat('@');
   menuSheet.getRange('D2:D1000').setNumberFormat('0.00');
   menuSheet.getRange('E2:E1000').setNumberFormat('0');
+  menuSheet.getRange('G2:G1000').setNumberFormat('0.00');
 
   ordersSheet.getRange('A2:F1000').setNumberFormat('@');
   ordersSheet.getRange('G2:G1000').setNumberFormat('0.00');
   ordersSheet.getRange('H2:J1000').setNumberFormat('@');
+  ordersSheet.getRange('K2:K1000').setNumberFormat('0');
 
   logsSheet.getRange('A2:E1000').setNumberFormat('@');
   logsSheet.getRange('F2:G1000').setNumberFormat('0.00');
@@ -127,28 +130,75 @@ function setupDatabase() {
   // 3. 填入範例餐單庫存（僅於資料表為空時寫入）
   if (menuSheet.getLastRow() === 1) {
     const sampleMenu = [
-      ['F001', '小食', '咖哩魚蛋（8粒）', 15, 60, true],
-      ['F002', '小食', '魚肉燒賣（8粒）', 15, 55, true],
-      ['F003', '小食', '碗仔翅', 20, 35, true],
-      ['F004', '小食', '原味雞蛋仔', 22, 30, true],
-      ['F005', '小食', '花生煉奶格仔餅', 24, 25, true],
-      ['F006', '小食', '煎釀三寶（4件）', 18, 40, true],
-      ['F007', '小食', '蒜蓉生菜魚肉', 22, 4, true],
-      ['D001', '飲品', '招牌凍檸茶', 14, 50, true],
-      ['D002', '飲品', '港式凍奶茶', 16, 45, true],
-      ['D003', '飲品', '罐裝可樂', 10, 60, true],
-      ['D004', '飲品', '支裝礦泉水', 8, 80, true],
-      ['S001', '套餐', '魚蛋燒賣雙拼餐（配凍檸茶）', 36, 25, true],
-      ['S002', '套餐', '雞蛋仔下午茶餐（配凍奶茶）', 34, 20, true],
+      ['F001', '小食', '咖哩魚蛋（8粒）', 15, 60, true, 5],
+      ['F002', '小食', '魚肉燒賣（8粒）', 15, 55, true, 5],
+      ['F003', '小食', '碗仔翅', 20, 35, true, 7],
+      ['F004', '小食', '原味雞蛋仔', 22, 30, true, 6.5],
+      ['F005', '小食', '花生煉奶格仔餅', 24, 25, true, 7.5],
+      ['F006', '小食', '煎釀三寶（4件）', 18, 40, true, 6],
+      ['F007', '小食', '蒜蓉生菜魚肉', 22, 4, true, 8],
+      ['D001', '飲品', '招牌凍檸茶', 14, 50, true, 3.5],
+      ['D002', '飲品', '港式凍奶茶', 16, 45, true, 4.5],
+      ['D003', '飲品', '罐裝可樂', 10, 60, true, 4],
+      ['D004', '飲品', '支裝礦泉水', 8, 80, true, 2.5],
+      ['S001', '套餐', '魚蛋燒賣雙拼餐（配凍檸茶）', 36, 25, true, 12],
+      ['S002', '套餐', '雞蛋仔下午茶餐（配凍奶茶）', 34, 20, true, 11],
     ];
     menuSheet.getRange(2, 1, sampleMenu.length, HEADERS.MENU.length).setValues(sampleMenu);
   }
 
+  // 4. 舊試算表無痛升級：自動補齊既有品項的「成本價」與既有訂單的「累計單號」（不覆蓋現有資料）
+  const menuLastRow = menuSheet.getLastRow();
+  if (menuLastRow > 1) {
+    const costRange = menuSheet.getRange(2, 7, menuLastRow - 1, 1);
+    const costVals = costRange.getValues();
+    let costChanged = false;
+    for (let i = 0; i < costVals.length; i++) {
+      if (costVals[i][0] === '' || costVals[i][0] === null || costVals[i][0] === undefined) {
+        costVals[i][0] = 0;
+        costChanged = true;
+      }
+    }
+    if (costChanged) {
+      costRange.setValues(costVals);
+      costRange.setNumberFormat('0.00');
+    }
+  }
+
+  const ordersLastRow = ordersSheet.getLastRow();
+  if (ordersLastRow > 1) {
+    const orderRows = ordersSheet.getRange(2, 1, ordersLastRow - 1, 11).getValues();
+    const globalColVals = [];
+    let nextSeq = 0;
+    let globalChanged = false;
+    for (let i = 0; i < orderRows.length; i++) {
+      const hasOrder = String(orderRows[i][0] || '').trim() !== '';
+      const existingGlobal = Math.floor(Number(orderRows[i][10] || 0));
+      if (!hasOrder) {
+        globalColVals.push([orderRows[i][10]]);
+        continue;
+      }
+      if (existingGlobal > 0) {
+        if (existingGlobal > nextSeq) nextSeq = existingGlobal;
+        globalColVals.push([existingGlobal]);
+      } else {
+        nextSeq += 1;
+        globalColVals.push([nextSeq]);
+        globalChanged = true;
+      }
+    }
+    if (globalChanged) {
+      const globalRange = ordersSheet.getRange(2, 11, ordersLastRow - 1, 1);
+      globalRange.setValues(globalColVals);
+      globalRange.setNumberFormat('0');
+    }
+  }
+
   SpreadsheetApp.flush();
-  Logger.log('✅ 小食部 POS 資料庫初始化完成！試算表網址：' + ss.getUrl());
+  Logger.log('✅ 小食部 POS 資料庫初始化／舊表自動補齊完成！試算表網址：' + ss.getUrl());
   return {
     ok: true,
-    message: '資料庫初始化完成',
+    message: '資料庫初始化與欄位補齊完成',
     sheetUrl: ss.getUrl(),
   };
 }
@@ -219,6 +269,14 @@ function doGet(e) {
       });
     }
 
+    if (action === 'getMemberHistory') {
+      const memberId = String(params.memberId || '').trim();
+      return jsonResponse({
+        ok: true,
+        data: handleGetMemberHistory(memberId),
+      });
+    }
+
     return jsonResponse({
       ok: false,
       error: '未知的 GET action：' + action,
@@ -247,6 +305,8 @@ function doPost(e) {
         return jsonResponse({ ok: true, data: withScriptLock(function () { return handleTopupMember(payload); }) });
       case 'completeOrder':
         return jsonResponse({ ok: true, data: withScriptLock(function () { return handleCompleteOrder(payload); }) });
+      case 'toggleOrderItem':
+        return jsonResponse({ ok: true, data: withScriptLock(function () { return handleToggleOrderItem(payload); }) });
       case 'voidOrder':
         return jsonResponse({ ok: true, data: withScriptLock(function () { return handleVoidOrder(payload); }) });
       case 'updateMenuItem':
@@ -286,13 +346,94 @@ function handleGetInitData() {
     return isDateMatching(l.time, todayStr);
   });
 
+  // 統計每位會員有史以來累計消費額與訂單數（供後台會員列表即時顯示）
+  const memberStats = {};
+  allOrders.forEach(function (o) {
+    if (!o.memberId || o.memberId === 'GUEST') return;
+    if (!memberStats[o.memberId]) {
+      memberStats[o.memberId] = { lifetimeSpend: 0, orderCount: 0, voidedCount: 0 };
+    }
+    if (o.status === '已作廢') {
+      memberStats[o.memberId].voidedCount += 1;
+    } else {
+      memberStats[o.memberId].lifetimeSpend = roundCurrency(
+        memberStats[o.memberId].lifetimeSpend + Number(o.total || 0)
+      );
+      memberStats[o.memberId].orderCount += 1;
+    }
+  });
+
   return {
     menu: menu,
     members: members,
+    memberStats: memberStats,
     pendingOrders: pendingOrders,
     todayOrders: todayOrders,
     todayLogs: todayLogs,
     sheetUrl: ss.getUrl(),
+    serverTime: formatDateTime(new Date()),
+  };
+}
+
+/**
+ * GET ?action=getMemberHistory&memberId=M001
+ * 回傳指定會員有史以來所有訂單紀錄、個人儲值扣款流水與總消費統計
+ */
+function handleGetMemberHistory(memberId) {
+  if (!memberId) {
+    throw new Error('缺少會員編號');
+  }
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const members = readMembers(ss);
+  let member = null;
+  for (let i = 0; i < members.length; i++) {
+    if (members[i].id === memberId) {
+      member = members[i];
+      break;
+    }
+  }
+  if (!member) {
+    throw new Error('找不到會員編號：' + memberId);
+  }
+
+  const allOrders = readOrders(ss);
+  const memberOrders = [];
+  let lifetimeSpend = 0;
+  let validOrderCount = 0;
+  let voidedOrderCount = 0;
+
+  for (let i = allOrders.length - 1; i >= 0; i--) {
+    const o = allOrders[i];
+    if (o.memberId !== memberId) continue;
+    memberOrders.push(o);
+    if (o.status === '已作廢') {
+      voidedOrderCount += 1;
+    } else {
+      lifetimeSpend = roundCurrency(lifetimeSpend + Number(o.total || 0));
+      validOrderCount += 1;
+    }
+  }
+
+  const allLogs = readLogs(ss);
+  const memberLogs = [];
+  let lifetimeTopup = 0;
+  for (let i = allLogs.length - 1; i >= 0; i--) {
+    const l = allLogs[i];
+    if (l.memberId !== memberId) continue;
+    memberLogs.push(l);
+    if (l.type === '現金儲值') {
+      lifetimeTopup = roundCurrency(lifetimeTopup + Math.max(0, Number(l.amount || 0)));
+    }
+  }
+
+  return {
+    member: member,
+    lifetimeSpend: lifetimeSpend,
+    validOrderCount: validOrderCount,
+    voidedOrderCount: voidedOrderCount,
+    lifetimeTopup: lifetimeTopup,
+    orders: memberOrders,
+    logs: memberLogs,
     serverTime: formatDateTime(new Date()),
   };
 }
@@ -363,6 +504,7 @@ function handleCreateOrder(payload) {
       price: roundCurrency(row[3]),
       stock: Math.floor(Number(row[4] || 0)),
       active: parseBoolean(row[5]),
+      costPrice: roundCurrency(row[6] || 0),
     };
   }
 
@@ -387,8 +529,10 @@ function handleCreateOrder(payload) {
       id: item.id,
       name: item.name,
       price: item.price,
+      costPrice: item.costPrice,
       qty: reqQty,
       subtotal: subtotal,
+      done: false,
     });
   });
 
@@ -433,9 +577,11 @@ function handleCreateOrder(payload) {
   const nowStr = formatDateTime(new Date());
   const todayStr = getTodayDateStr();
 
-  // 產生今日遞增取餐編號（#001, #002, ...）
+  // 產生今日遞增取餐編號（#001, #002, ...）與有史以來累計單號
+  ensureOrderGlobalHeader(ordersSheet);
   const nextSeq = getNextDailyOrderSequence(ordersSheet, todayStr);
   const pickupNo = '#' + padNumber(nextSeq, 3);
+  const globalOrderNo = getNextGlobalOrderSequence(ordersSheet);
 
   // 1. 扣除商品庫存
   orderItems.forEach(function (it) {
@@ -457,12 +603,12 @@ function handleCreateOrder(payload) {
     const logRow = [
       logId,
       nowStr,
-      memberRecord.id,
-      memberRecord.name,
+      sanitizeCellText(memberRecord.id),
+      sanitizeCellText(memberRecord.name),
       '點餐扣款',
       -totalAmount,
       newBalance,
-      '訂單 ' + pickupNo,
+      sanitizeCellText('訂單 ' + pickupNo),
     ];
     logsSheet.appendRow(logRow);
     newLog = {
@@ -490,23 +636,26 @@ function handleCreateOrder(payload) {
   const orderRow = [
     pickupNo,
     nowStr,
-    orderMemberId,
-    orderMemberName,
+    sanitizeCellText(orderMemberId),
+    sanitizeCellText(orderMemberName),
     itemsJson,
-    itemsText,
+    sanitizeCellText(itemsText),
     totalAmount,
     paymentMethod,
     '待出餐',
     '',
+    globalOrderNo,
   ];
   const nextOrderRowIdx = ordersSheet.getLastRow() + 1;
   ordersSheet.getRange(nextOrderRowIdx, 1, 1, orderRow.length).setValues([orderRow]);
   ordersSheet.getRange(nextOrderRowIdx, 1, 1, 6).setNumberFormat('@');
   ordersSheet.getRange(nextOrderRowIdx, 7).setNumberFormat('0.00');
   ordersSheet.getRange(nextOrderRowIdx, 8, 1, 3).setNumberFormat('@');
+  ordersSheet.getRange(nextOrderRowIdx, 11).setNumberFormat('0');
 
   const createdOrder = {
     pickupNo: pickupNo,
+    globalOrderNo: globalOrderNo,
     orderTime: nowStr,
     memberId: orderMemberId,
     memberName: orderMemberName,
@@ -580,7 +729,9 @@ function handleTopupMember(payload) {
     }
 
     const nextRow = membersSheet.getLastRow() + 1;
-    membersSheet.getRange(nextRow, 1, 1, 5).setValues([[memberId, name, phone, amount, nowStr]]);
+    membersSheet
+      .getRange(nextRow, 1, 1, 5)
+      .setValues([[sanitizeCellText(memberId), sanitizeCellText(name), sanitizeCellText(phone), amount, nowStr]]);
     membersSheet.getRange(nextRow, 1, 1, 3).setNumberFormat('@');
     membersSheet.getRange(nextRow, 4).setNumberFormat('0.00');
     membersSheet.getRange(nextRow, 5).setNumberFormat('@');
@@ -589,7 +740,16 @@ function handleTopupMember(payload) {
     if (amount > 0) {
       const logId = generateLogId(logsSheet.getLastRow());
       const remark = note || '新會員開戶現金儲值';
-      logsSheet.appendRow([logId, nowStr, memberId, name, '現金儲值', amount, amount, remark]);
+      logsSheet.appendRow([
+        logId,
+        nowStr,
+        sanitizeCellText(memberId),
+        sanitizeCellText(name),
+        '現金儲值',
+        amount,
+        amount,
+        sanitizeCellText(remark),
+      ]);
       newLog = {
         id: logId,
         time: nowStr,
@@ -650,7 +810,16 @@ function handleTopupMember(payload) {
 
   const logId = generateLogId(logsSheet.getLastRow());
   const remark = note || '現場現金儲值';
-  logsSheet.appendRow([logId, nowStr, member.id, member.name, '現金儲值', amount, newBalance, remark]);
+  logsSheet.appendRow([
+    logId,
+    nowStr,
+    sanitizeCellText(member.id),
+    sanitizeCellText(member.name),
+    '現金儲值',
+    amount,
+    newBalance,
+    sanitizeCellText(remark),
+  ]);
 
   return {
     isNew: false,
@@ -693,10 +862,68 @@ function handleCompleteOrder(payload) {
 
   const nowStr = formatDateTime(new Date());
   if (found.order.status !== '已出餐') {
+    const completedItems = (found.order.items || []).map(function (it) {
+      return Object.assign({}, it, { done: true });
+    });
+    const completedJson = JSON.stringify(completedItems);
+    ordersSheet.getRange(found.rowIndex, 5).setValue(completedJson);
     ordersSheet.getRange(found.rowIndex, 9, 1, 2).setValues([['已出餐', nowStr]]);
+    found.order.items = completedItems;
+    found.order.itemsJson = completedJson;
     found.order.status = '已出餐';
     found.order.completedTime = nowStr;
   }
+
+  return {
+    order: found.order,
+  };
+}
+
+/**
+ * POST action=toggleOrderItem
+ * payload: { pickupNo: '#001', orderTime?: 'yyyy-MM-dd HH:mm:ss', itemId?: string, itemIndex?: number, done: boolean }
+ * 允許廚房針對單一訂單內的各個品項獨立勾選完成
+ */
+function handleToggleOrderItem(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ordersSheet = getRequiredSheet(ss, SHEET_NAMES.ORDERS);
+  const pickupNo = String(payload.pickupNo || '').trim();
+  const orderTime = String(payload.orderTime || '').trim();
+  const itemId = String(payload.itemId || '').trim();
+  const itemIndex = payload.itemIndex !== undefined ? Number(payload.itemIndex) : -1;
+  const nextDone = Boolean(payload.done);
+
+  if (!pickupNo) {
+    throw new Error('缺少取餐編號');
+  }
+
+  const found = findOrderRow(ordersSheet, pickupNo, orderTime);
+  if (!found) {
+    throw new Error('找不到訂單：' + pickupNo);
+  }
+  if (found.order.status !== '待出餐') {
+    throw new Error('訂單 ' + pickupNo + ' 目前狀態為「' + found.order.status + '」，無法更新項目狀態');
+  }
+
+  const items = Array.isArray(found.order.items) ? found.order.items.slice() : [];
+  let matched = false;
+  for (let i = 0; i < items.length; i++) {
+    const isTarget =
+      (itemIndex >= 0 && i === itemIndex) || (itemId && String(items[i].id || '') === itemId);
+    if (isTarget) {
+      items[i] = Object.assign({}, items[i], { done: nextDone });
+      matched = true;
+      break;
+    }
+  }
+  if (!matched) {
+    throw new Error('找不到指定訂單品項');
+  }
+
+  const nextJson = JSON.stringify(items);
+  ordersSheet.getRange(found.rowIndex, 5).setValue(nextJson);
+  found.order.items = items;
+  found.order.itemsJson = nextJson;
 
   return {
     order: found.order,
@@ -785,12 +1012,12 @@ function handleVoidOrder(payload) {
         logsSheet.appendRow([
           logId,
           nowStr,
-          updatedMember.id,
-          updatedMember.name,
+          sanitizeCellText(updatedMember.id),
+          sanitizeCellText(updatedMember.name),
           '作廢退款',
           found.order.total,
           newBalance,
-          remark,
+          sanitizeCellText(remark),
         ]);
         newLog = {
           id: logId,
@@ -822,6 +1049,7 @@ function handleVoidOrder(payload) {
 function handleUpdateMenuItem(payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const menuSheet = getRequiredSheet(ss, SHEET_NAMES.MENU);
+  ensureMenuCostHeader(menuSheet);
   const targetId = String(payload.id || '').trim();
 
   if (!targetId) {
@@ -837,11 +1065,17 @@ function handleUpdateMenuItem(payload) {
       const price = payload.price !== undefined ? roundCurrency(payload.price) : roundCurrency(values[i][3]);
       const stock = payload.stock !== undefined ? Math.max(0, Math.floor(Number(payload.stock))) : Math.floor(Number(values[i][4] || 0));
       const active = payload.active !== undefined ? Boolean(payload.active) : parseBoolean(values[i][5]);
+      const costPrice =
+        payload.costPrice !== undefined ? roundCurrency(payload.costPrice) : roundCurrency(values[i][6] || 0);
 
       if (!name) throw new Error('品項名稱不可為空');
       if (price < 0) throw new Error('單價不可為負數');
+      if (costPrice < 0) throw new Error('成本價不可為負數');
 
-      menuSheet.getRange(rowIndex, 2, 1, 5).setValues([[category, name, price, stock, active]]);
+      menuSheet
+        .getRange(rowIndex, 2, 1, 6)
+        .setValues([[sanitizeCellText(category), sanitizeCellText(name), price, stock, active, costPrice]]);
+      menuSheet.getRange(rowIndex, 7).setNumberFormat('0.00');
       return {
         item: {
           id: targetId,
@@ -850,6 +1084,7 @@ function handleUpdateMenuItem(payload) {
           price: price,
           stock: stock,
           active: active,
+          costPrice: costPrice,
         },
       };
     }
@@ -865,15 +1100,18 @@ function handleUpdateMenuItem(payload) {
 function handleAddMenuItem(payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const menuSheet = getRequiredSheet(ss, SHEET_NAMES.MENU);
+  ensureMenuCostHeader(menuSheet);
   const category = String(payload.category || '小食').trim();
   const name = String(payload.name || '').trim();
   const price = roundCurrency(payload.price || 0);
+  const costPrice = roundCurrency(payload.costPrice || 0);
   const stock = Math.max(0, Math.floor(Number(payload.stock || 0)));
   const active = payload.active !== undefined ? Boolean(payload.active) : true;
   let id = String(payload.id || '').trim().toUpperCase();
 
   if (!name) throw new Error('請輸入品項名稱');
   if (price < 0) throw new Error('單價不可為負數');
+  if (costPrice < 0) throw new Error('成本價不可為負數');
 
   const values = menuSheet.getDataRange().getValues();
   let maxNum = 0;
@@ -894,10 +1132,13 @@ function handleAddMenuItem(payload) {
   }
 
   const nextRow = menuSheet.getLastRow() + 1;
-  menuSheet.getRange(nextRow, 1, 1, 6).setValues([[id, category, name, price, stock, active]]);
+  menuSheet
+    .getRange(nextRow, 1, 1, 7)
+    .setValues([[sanitizeCellText(id), sanitizeCellText(category), sanitizeCellText(name), price, stock, active, costPrice]]);
   menuSheet.getRange(nextRow, 1, 1, 3).setNumberFormat('@');
   menuSheet.getRange(nextRow, 4).setNumberFormat('0.00');
   menuSheet.getRange(nextRow, 5).setNumberFormat('0');
+  menuSheet.getRange(nextRow, 7).setNumberFormat('0.00');
 
   return {
     item: {
@@ -907,6 +1148,7 @@ function handleAddMenuItem(payload) {
       price: price,
       stock: stock,
       active: active,
+      costPrice: costPrice,
     },
   };
 }
@@ -949,6 +1191,7 @@ function readMenu(ss) {
       price: roundCurrency(row[3]),
       stock: Math.floor(Number(row[4] || 0)),
       active: parseBoolean(row[5]),
+      costPrice: roundCurrency(row[6] || 0),
     });
   }
   return list;
@@ -969,12 +1212,19 @@ function readOrders(ss) {
     } catch (e) {
       parsedItems = [];
     }
+    const normalizedItems = Array.isArray(parsedItems)
+      ? parsedItems.map(function (it) {
+          return Object.assign({}, it, { done: Boolean(it.done) });
+        })
+      : [];
+    const globalOrderNo = Math.floor(Number(row[10] || 0)) || i;
     list.push({
       pickupNo: pickupNo,
+      globalOrderNo: globalOrderNo,
       orderTime: formatCellDateTime(row[1]),
       memberId: String(row[2] || ''),
       memberName: String(row[3] || ''),
-      items: parsedItems,
+      items: normalizedItems,
       itemsJson: itemsJson,
       itemsText: String(row[5] || ''),
       total: roundCurrency(row[6]),
@@ -1030,14 +1280,21 @@ function findOrderRow(ordersSheet, pickupNo, orderTime) {
       } catch (e) {
         parsedItems = [];
       }
+      const normalizedItems = Array.isArray(parsedItems)
+        ? parsedItems.map(function (it) {
+            return Object.assign({}, it, { done: Boolean(it.done) });
+          })
+        : [];
+      const globalOrderNo = Math.floor(Number(row[10] || 0)) || i;
       return {
         rowIndex: i + 1,
         order: {
           pickupNo: rowPickup,
+          globalOrderNo: globalOrderNo,
           orderTime: rowOrderTime,
           memberId: String(row[2] || ''),
           memberName: String(row[3] || ''),
-          items: parsedItems,
+          items: normalizedItems,
           itemsJson: String(row[4] || '[]'),
           itemsText: String(row[5] || ''),
           total: roundCurrency(row[6]),
@@ -1065,6 +1322,54 @@ function getNextDailyOrderSequence(ordersSheet, todayStr) {
     }
   }
   return maxSeq + 1;
+}
+
+function getNextGlobalOrderSequence(ordersSheet) {
+  const values = ordersSheet.getDataRange().getValues();
+  let maxGlobal = 0;
+  let validCount = 0;
+  for (let i = 1; i < values.length; i++) {
+    const pickupNo = String(values[i][0] || '').trim();
+    if (!pickupNo) continue;
+    validCount += 1;
+    const g = Math.floor(Number(values[i][10] || 0));
+    if (g > maxGlobal) maxGlobal = g;
+  }
+  return Math.max(maxGlobal, validCount) + 1;
+}
+
+function ensureMenuCostHeader(menuSheet) {
+  const headerVal = String(menuSheet.getRange(1, 7).getValue() || '').trim();
+  if (!headerVal) {
+    menuSheet
+      .getRange(1, 7)
+      .setValue('成本價')
+      .setBackground('#065f46')
+      .setFontColor('#ffffff')
+      .setFontWeight('bold')
+      .setFontSize(11)
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    menuSheet.setColumnWidth(7, 95);
+    menuSheet.getRange('G2:G1000').setNumberFormat('0.00');
+  }
+}
+
+function ensureOrderGlobalHeader(ordersSheet) {
+  const headerVal = String(ordersSheet.getRange(1, 11).getValue() || '').trim();
+  if (!headerVal) {
+    ordersSheet
+      .getRange(1, 11)
+      .setValue('累計單號')
+      .setBackground('#7c2d12')
+      .setFontColor('#ffffff')
+      .setFontWeight('bold')
+      .setFontSize(11)
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    ordersSheet.setColumnWidth(11, 95);
+    ordersSheet.getRange('K2:K1000').setNumberFormat('0');
+  }
 }
 
 /**
@@ -1139,4 +1444,17 @@ function parseBoolean(val) {
   if (typeof val === 'boolean') return val;
   const s = String(val || '').trim().toUpperCase();
   return s === 'TRUE' || s === '1' || s === 'YES';
+}
+
+/**
+ * 防試算表公式注入（Formula Injection）：
+ * 若寫入文字以 =、+、-、@、Tab 或換行開頭，自動加上前導單引號轉為純文字
+ */
+function sanitizeCellText(val) {
+  const s = String(val === null || val === undefined ? '' : val);
+  if (!s) return '';
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
 }

@@ -14,16 +14,27 @@ import {
   CheckCircle2,
   UserCheck,
   X,
+  RotateCcw,
+  History,
+  Clock,
 } from 'lucide-react';
-import { formatHKD, roundCurrency } from '../utils/format.js';
+import {
+  formatHKD,
+  formatTimeOnly,
+  parseDateTime,
+  roundCurrency,
+} from '../utils/format.js';
+import ConfirmModal from './ConfirmModal.jsx';
 
 export default function PosView({
   menu,
   members,
+  todayOrders = [],
   selectedMemberId,
   onSelectMember,
   onOpenTopupModal,
   onSubmitOrder,
+  onVoidOrder,
 }) {
   const [paymentMode, setPaymentMode] = useState('儲值扣款'); // '儲值扣款' | '訪客現金'
   const [memberSearch, setMemberSearch] = useState('');
@@ -31,6 +42,9 @@ export default function PosView({
   const [cart, setCart] = useState([]); // [{ id, qty }]
   const [cashReceived, setCashReceived] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [ordersModalOpen, setOrdersModalOpen] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelLoading, setCancelLoading] = useState(false);
 
   const searchInputRef = useRef(null);
 
@@ -39,17 +53,44 @@ export default function PosView({
     [members, selectedMemberId]
   );
 
-  // 模糊搜尋會員（支援編號、電話、姓名）
+  // 記錄每位會員今日最近一次有效惠顧時間（用於「最近惠顧會員」排序）
+  const recentOrderByMember = useMemo(() => {
+    const map = {};
+    todayOrders.forEach((o) => {
+      if (o.status === '已作廢' || !o.memberId || o.memberId === 'GUEST') return;
+      const ts = parseDateTime(o.orderTime)?.getTime() || 0;
+      if (!map[o.memberId] || ts > map[o.memberId].ts) {
+        map[o.memberId] = { ts, orderTime: o.orderTime, pickupNo: o.pickupNo };
+      }
+    });
+    return map;
+  }, [todayOrders]);
+
+  // 模糊搜尋會員；未輸入關鍵字時依「最近惠顧時間」由新到舊顯示最近惠顧會員
   const matchedMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
-    if (!q) return members.slice(0, 8);
+    if (!q) {
+      return [...members]
+        .sort((a, b) => {
+          const ordA = recentOrderByMember[a.id]?.ts || 0;
+          const ordB = recentOrderByMember[b.id]?.ts || 0;
+          if (ordA !== ordB) return ordB - ordA;
+          const updA = parseDateTime(a.updatedAt)?.getTime() || 0;
+          const updB = parseDateTime(b.updatedAt)?.getTime() || 0;
+          if (updA !== updB) return updB - updA;
+          return String(a.id).localeCompare(String(b.id));
+        })
+        .slice(0, 8);
+    }
     return members.filter(
       (m) =>
         m.id.toLowerCase().includes(q) ||
         String(m.phone || '').toLowerCase().includes(q) ||
         m.name.toLowerCase().includes(q)
     );
-  }, [members, memberSearch]);
+  }, [members, memberSearch, recentOrderByMember]);
+
+  const recentTodayOrders = useMemo(() => [...todayOrders].reverse(), [todayOrders]);
 
   // 動態整理分類標籤
   const categories = useMemo(() => {
@@ -176,6 +217,19 @@ export default function PosView({
       // 錯誤訊息已由 App.jsx Toast 提示，保留購物車供收銀員調整
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmCancelOrder = async () => {
+    if (!cancelTarget || !onVoidOrder) return;
+    setCancelLoading(true);
+    try {
+      await onVoidOrder(cancelTarget);
+      setCancelTarget(null);
+    } catch (err) {
+      // 錯誤訊息已由 App.jsx Toast 提示
+    } finally {
+      setCancelLoading(false);
     }
   };
 
@@ -363,10 +417,15 @@ export default function PosView({
               </div>
             )}
 
-            {/* 會員快速選取列表 */}
+            {/* 最近惠顧會員快速選取列表 */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                <span>{memberSearch ? `符合結果 (${matchedMembers.length})` : '會員快速選取'}</span>
+                <span className="inline-flex items-center gap-1">
+                  {!memberSearch && <Clock className="w-3.5 h-3.5 text-amber-600" />}
+                  <span>
+                    {memberSearch ? `符合結果 (${matchedMembers.length})` : '最近惠顧會員'}
+                  </span>
+                </span>
                 <span>共 {members.length} 位</span>
               </div>
               <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-1">
@@ -378,6 +437,7 @@ export default function PosView({
                   matchedMembers.map((m) => {
                     const isSelected = m.id === selectedMemberId;
                     const low = m.balance < 20;
+                    const recentVisit = recentOrderByMember[m.id];
                     return (
                       <button
                         key={m.id}
@@ -399,7 +459,15 @@ export default function PosView({
                               {m.id}
                             </span>
                           </div>
-                          <div className="text-xs text-slate-500">{m.phone || '未登記電話'}</div>
+                          <div className="text-xs text-slate-500 flex items-center gap-1.5 truncate">
+                            {recentVisit ? (
+                              <span className="text-amber-700 font-bold">
+                                最近惠顧 {formatTimeOnly(recentVisit.orderTime)}
+                              </span>
+                            ) : (
+                              <span>{m.phone || '未登記電話'}</span>
+                            )}
+                          </div>
                         </div>
                         <div
                           className={`text-sm font-black shrink-0 px-2 py-1 rounded-lg ${
@@ -734,8 +802,139 @@ export default function PosView({
               請先於左側選擇會員，或切換至「訪客現金」結帳
             </p>
           )}
+
+          {/* 收銀台快捷：今日訂單查詢與取消退款 */}
+          {onVoidOrder && (
+            <button
+              type="button"
+              onClick={() => setOrdersModalOpen(true)}
+              className="w-full min-h-[48px] rounded-2xl border border-slate-200 bg-slate-50 hover:bg-rose-50 hover:border-rose-200 text-slate-700 hover:text-rose-700 font-bold text-sm flex items-center justify-center gap-2 transition"
+            >
+              <History className="w-4 h-4" />
+              <span>今日訂單 / 取消訂單並退款（{todayOrders.length}）</span>
+            </button>
+          )}
         </div>
       </section>
+
+      {/* POS 端今日訂單與取消退款彈窗 */}
+      {ordersModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden border border-slate-200">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <History className="w-5 h-5 text-amber-400" />
+                <h2 className="text-lg sm:text-xl font-black">今日訂單紀錄・取消並返還款項</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOrdersModalOpen(false)}
+                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-2.5 overflow-y-auto flex-1">
+              {recentTodayOrders.length === 0 ? (
+                <div className="py-16 text-center text-slate-400 font-bold">今日尚無訂單紀錄</div>
+              ) : (
+                recentTodayOrders.map((order) => {
+                  const isVoided = order.status === '已作廢';
+                  const isPending = order.status === '待出餐';
+                  return (
+                    <div
+                      key={`${order.pickupNo}-${order.orderTime}`}
+                      className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+                        isVoided
+                          ? 'bg-slate-50 border-slate-200 opacity-65'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`text-xl font-black ${
+                              isVoided ? 'line-through text-slate-400' : 'text-slate-900'
+                            }`}
+                          >
+                            {order.pickupNo}
+                          </span>
+                          {order.globalOrderNo > 0 && (
+                            <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-500">
+                              累計第 {order.globalOrderNo} 單
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs font-black ${
+                              isVoided
+                                ? 'bg-rose-100 text-rose-700'
+                                : isPending
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {order.status}
+                          </span>
+                          <span className="text-xs font-mono text-slate-400">
+                            {formatTimeOnly(order.orderTime)}
+                          </span>
+                        </div>
+                        <div className="text-sm font-bold text-slate-700">{order.itemsText}</div>
+                        <div className="text-xs text-slate-500">
+                          {order.memberName} ({order.memberId})・{order.paymentMethod}・
+                          <span className="font-black text-slate-900">
+                            {formatHKD(order.total)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {!isVoided ? (
+                        <button
+                          type="button"
+                          onClick={() => setCancelTarget(order)}
+                          className="min-h-[48px] px-4 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-black text-xs sm:text-sm flex items-center gap-1.5 transition shrink-0"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                          <span>取消並退款</span>
+                        </button>
+                      ) : (
+                        <span className="text-xs font-bold text-slate-400 px-3">已取消退款</span>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 取消訂單並退款確認彈窗 */}
+      <ConfirmModal
+        open={Boolean(cancelTarget)}
+        danger
+        loading={cancelLoading}
+        title={`取消訂單 ${cancelTarget?.pickupNo || ''} 並返還款項？`}
+        description={
+          cancelTarget
+            ? `訂單編號：${cancelTarget.pickupNo}${
+                cancelTarget.globalOrderNo ? `（累計第 ${cancelTarget.globalOrderNo} 單）` : ''
+              }\n餐點內容：${cancelTarget.itemsText}\n訂單金額：${formatHKD(cancelTarget.total)}（${
+                cancelTarget.paymentMethod
+              }）\n\n確認後系統將自動：\n1. 將訂單標記為「已作廢」\n2. 加回所有餐點剩餘庫存${
+                cancelTarget.paymentMethod === '儲值扣款'
+                  ? `\n3. 自動退還 ${formatHKD(cancelTarget.total)} 至會員「${
+                      cancelTarget.memberName
+                    }」儲值餘額並寫入退款流水帳`
+                  : `\n3. 此為訪客現金付款，請現場退還現金 ${formatHKD(cancelTarget.total)} 給顧客`
+              }`
+            : ''
+        }
+        confirmText="確認取消並退款"
+        onConfirm={handleConfirmCancelOrder}
+        onCancel={() => !cancelLoading && setCancelTarget(null)}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { CheckCircle2, Wallet, Banknote } from 'lucide-react';
-import { formatHKD } from '../utils/format.js';
+import { formatHKD, parseDailyOrderSeq } from '../utils/format.js';
 
 export default function OrderSuccessModal({ result, onClose }) {
   useEffect(() => {
@@ -18,6 +18,7 @@ export default function OrderSuccessModal({ result, onClose }) {
 
   const { order, updatedMember } = result;
   const isMember = order.paymentMethod === '儲值扣款';
+  const dailySeq = parseDailyOrderSeq(order.pickupNo);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -28,10 +29,19 @@ export default function OrderSuccessModal({ result, onClose }) {
             <CheckCircle2 className="w-5 h-5" />
             <span>下單成功！已傳送至廚房</span>
           </div>
-          <div className="text-emerald-100 text-sm font-bold tracking-wider">請告知顧客取餐編號</div>
+          <div className="text-emerald-100 text-sm font-bold tracking-wider">
+            請告知顧客取餐編號{dailySeq ? `（今日第 ${dailySeq} 單）` : ''}
+          </div>
           <div className="text-7xl sm:text-8xl font-black tracking-tight my-2 drop-shadow-sm">
             {order.pickupNo}
           </div>
+          {order.globalOrderNo > 0 && (
+            <div className="mb-2.5">
+              <span className="inline-block px-3 py-0.5 rounded-full bg-black/20 text-emerald-100 text-xs font-mono font-bold">
+                有史以來累計第 {order.globalOrderNo} 單
+              </span>
+            </div>
+          )}
           <div className="inline-flex items-center gap-1.5 text-sm font-bold bg-white/15 px-3.5 py-1 rounded-xl">
             {isMember ? <Wallet className="w-4 h-4" /> : <Banknote className="w-4 h-4" />}
             <span>

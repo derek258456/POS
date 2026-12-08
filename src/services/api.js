@@ -107,9 +107,16 @@ export function isUsingDemoMode(settings) {
 /**
  * 發送 GAS GET 請求
  */
-async function gasGet(gasUrl, action) {
+async function gasGet(gasUrl, action, extraParams = {}) {
   const separator = gasUrl.includes('?') ? '&' : '?';
-  const url = `${gasUrl}${separator}action=${encodeURIComponent(action)}&_t=${Date.now()}`;
+  const queryParts = [`action=${encodeURIComponent(action)}`];
+  Object.entries(extraParams).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') {
+      queryParts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+    }
+  });
+  queryParts.push(`_t=${Date.now()}`);
+  const url = `${gasUrl}${separator}${queryParts.join('&')}`;
 
   const res = await fetch(url, {
     method: 'GET',
@@ -199,6 +206,13 @@ export const api = {
     return gasGet(settings.gasUrl, 'getPendingOrders');
   },
 
+  async getMemberHistory(settings, memberId) {
+    if (isUsingDemoMode(settings)) {
+      return demoStore.getMemberHistory(memberId);
+    }
+    return gasGet(settings.gasUrl, 'getMemberHistory', { memberId });
+  },
+
   async createOrder(settings, payload) {
     if (isUsingDemoMode(settings)) {
       return demoStore.createOrder(payload);
@@ -218,6 +232,13 @@ export const api = {
       return demoStore.completeOrder(payload);
     }
     return gasPost(settings.gasUrl, 'completeOrder', payload);
+  },
+
+  async toggleOrderItem(settings, payload) {
+    if (isUsingDemoMode(settings)) {
+      return demoStore.toggleOrderItem(payload);
+    }
+    return gasPost(settings.gasUrl, 'toggleOrderItem', payload);
   },
 
   async voidOrder(settings, payload) {

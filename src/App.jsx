@@ -26,6 +26,21 @@ function makeOrderKey(order) {
   return `${order.pickupNo}|${order.orderTime}`;
 }
 
+function applyPendingItemToggles(order, toggleMap, ignoreKey = '') {
+  if (!toggleMap || toggleMap.size === 0 || !Array.isArray(order.items)) return order;
+  const orderKey = makeOrderKey(order);
+  let changed = false;
+  const nextItems = order.items.map((it, idx) => {
+    const tk = `${orderKey}#${idx}`;
+    if (tk !== ignoreKey && toggleMap.has(tk)) {
+      changed = true;
+      return { ...it, done: toggleMap.get(tk) };
+    }
+    return it;
+  });
+  return changed ? { ...order, items: nextItems, itemsJson: JSON.stringify(nextItems) } : order;
+}
+
 export default function App() {
   const [role, setRole] = useState(() => getRoleFromUrl());
   const [adminTabRequest, setAdminTabRequest] = useState({ tab: 'dashboard', seq: 0 });
@@ -34,6 +49,7 @@ export default function App() {
   // 核心資料狀態
   const [menu, setMenu] = useState([]);
   const [members, setMembers] = useState([]);
+  const [memberStats, setMemberStats] = useState({});
   const [pendingOrders, setPendingOrders] = useState([]);
   const [todayOrders, setTodayOrders] = useState([]);
   const [todayLogs, setTodayLogs] = useState([]);
@@ -63,6 +79,7 @@ export default function App() {
   const seenPendingKeysRef = useRef(new Set());
   const initializedPendingRef = useRef(false);
   const optimisticCompletedRef = useRef(new Set());
+  const optimisticItemTogglesRef = useRef(new Map()); // key: `${orderKey}#${itemIndex}` -> boolean
   const initSyncInFlightRef = useRef(false);
   const pollingInFlightRef = useRef(false);
   const soundEnabledRef = useRef(soundEnabled);
@@ -119,13 +136,16 @@ export default function App() {
       const demo = isUsingDemoMode(activeSettings);
       try {
         const data = await api.getInitData(activeSettings);
-        const filteredPending = (data.pendingOrders || []).filter(
-          (o) => !optimisticCompletedRef.current.has(makeOrderKey(o))
-        );
+        const filteredPending = (data.pendingOrders || [])
+          .filter((o) => !optimisticCompletedRef.current.has(makeOrderKey(o)))
+          .map((o) => applyPendingItemToggles(o, optimisticItemTogglesRef.current));
 
         const syncedTime = formatTimeOnly(data.serverTime || formatDateTime(new Date()));
         setMenu(data.menu || []);
         setMembers(data.members || []);
+        if (data.memberStats) {
+          setMemberStats(data.memberStats);
+        }
         setPendingOrders(filteredPending);
         setTodayOrders(data.todayOrders || []);
         setTodayLogs(data.todayLogs || []);
@@ -214,9 +234,9 @@ export default function App() {
       const demo = isUsingDemoMode(settings);
       try {
         const data = await api.getPendingOrders(settings);
-        const incoming = (data.pendingOrders || []).filter(
-          (o) => !optimisticCompletedRef.current.has(makeOrderKey(o))
-        );
+        const incoming = (data.pendingOrders || [])
+          .filter((o) => !optimisticCompletedRef.current.has(makeOrderKey(o)))
+          .map((o) => applyPendingItemToggles(o, optimisticItemTogglesRef.current));
 
         // 檢查是否有新進訂單並播放提示音
         if (initializedPendingRef.current) {
@@ -276,6 +296,24 @@ export default function App() {
         seenPendingKeysRef.current.add(key);
         setPendingOrders((prev) => [...prev, res.order]);
         setTodayOrders((prev) => [...prev, res.order]);
+        if (res.order.memberId && res.order.memberId !== 'GUEST') {
+          setMemberStats((prev) => {
+            const cur = prev[res.order.memberId] || {
+              lifetimeSpend: 0,
+              orderCount: 0,
+              voidedCount: 0,
+            };
+            return {
+              ...prev,
+              [res.order.memberId]: {
+                ...cur,
+                lifetimeSpend:
+                  Math.round((cur.lifetimeSpend + Number(res.order.total || 0)) * 100) / 100,
+                orderCount: cur.orderCount + 1,
+              },
+            };
+          });
+        }
       }
       if (res.newLog) {
         setTodayLogs((prev) => [...prev, res.newLog]);
@@ -313,7 +351,63 @@ export default function App() {
     return res;
   };
 
-  // 3. 廚房完成出餐（Optimistic UI）
+  // 3a. 廚房逐項勾選完成（Optimistic UI，保留整單完成按鈕）
+  const handleToggleOrderItem = async (order, itemIndex, nextDone) => {
+    const orderKey = makeOrderKey(order);
+    const toggleKey = `${orderKey}#${itemIndex}`;
+    const targetItem = (order.items || [])[itemIndex];
+    if (!targetItem) return;
+
+    optimisticItemTogglesRef.current.set(toggleKey, Boolean(nextDone));
+
+    const applyUpdate = (list) =>
+      list.map((o) => {
+        if (makeOrderKey(o) !== orderKey) return o;
+        const nextItems = (o.items || []).map((it, idx) =>
+          idx === itemIndex ? { ...it, done: Boolean(nextDone) } : it
+        );
+        return { ...o, items: nextItems, itemsJson: JSON.stringify(nextItems) };
+      });
+
+    setPendingOrders(applyUpdate);
+    setTodayOrders(applyUpdate);
+
+    try {
+      const res = await api.toggleOrderItem(settings, {
+        pickupNo: order.pickupNo,
+        orderTime: order.orderTime,
+        itemIndex,
+        itemId: targetItem.id,
+        done: Boolean(nextDone),
+      });
+      if (res.order) {
+        const mergedOrder = applyPendingItemToggles(res.order, optimisticItemTogglesRef.current, toggleKey);
+        setPendingOrders((prev) =>
+          prev.map((o) => (makeOrderKey(o) === orderKey ? mergedOrder : o))
+        );
+        setTodayOrders((prev) =>
+          prev.map((o) => (makeOrderKey(o) === orderKey ? mergedOrder : o))
+        );
+      }
+    } catch (err) {
+      // 失敗時還原單項勾選狀態
+      const rollback = (list) =>
+        list.map((o) => {
+          if (makeOrderKey(o) !== orderKey) return o;
+          const prevItems = (o.items || []).map((it, idx) =>
+            idx === itemIndex ? { ...it, done: !nextDone } : it
+          );
+          return { ...o, items: prevItems, itemsJson: JSON.stringify(prevItems) };
+        });
+      setPendingOrders(rollback);
+      setTodayOrders(rollback);
+      pushToast(`更新品項狀態失敗：${err?.message || '連線異常'}`, 'error');
+    } finally {
+      optimisticItemTogglesRef.current.delete(toggleKey);
+    }
+  };
+
+  // 3b. 廚房完成出餐（Optimistic UI）
   const handleCompleteOrder = async (order) => {
     const key = makeOrderKey(order);
     optimisticCompletedRef.current.add(key);
@@ -337,6 +431,24 @@ export default function App() {
         setTodayOrders((prev) =>
           prev.map((o) => (makeOrderKey(o) === key ? res.order : o))
         );
+        if (res.order.memberId && res.order.memberId !== 'GUEST') {
+          setMemberStats((prev) => {
+            const cur = prev[res.order.memberId];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [res.order.memberId]: {
+                ...cur,
+                lifetimeSpend: Math.max(
+                  0,
+                  Math.round((cur.lifetimeSpend - Number(res.order.total || 0)) * 100) / 100
+                ),
+                orderCount: Math.max(0, cur.orderCount - 1),
+                voidedCount: cur.voidedCount + 1,
+              },
+            };
+          });
+        }
       }
       pushToast(`取餐編號 ${order.pickupNo} 已完成出餐`, 'success');
     } catch (err) {
@@ -367,6 +479,24 @@ export default function App() {
         setTodayOrders((prev) =>
           prev.map((o) => (makeOrderKey(o) === key ? res.order : o))
         );
+        if (res.order.memberId && res.order.memberId !== 'GUEST') {
+          setMemberStats((prev) => {
+            const cur = prev[res.order.memberId];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [res.order.memberId]: {
+                ...cur,
+                lifetimeSpend: Math.max(
+                  0,
+                  Math.round((cur.lifetimeSpend - Number(res.order.total || 0)) * 100) / 100
+                ),
+                orderCount: Math.max(0, cur.orderCount - 1),
+                voidedCount: cur.voidedCount + 1,
+              },
+            };
+          });
+        }
       }
       if (res.menu) setMenu(res.menu);
       if (res.updatedMember) {
@@ -377,7 +507,12 @@ export default function App() {
       if (res.newLog) {
         setTodayLogs((prev) => [...prev, res.newLog]);
       }
-      pushToast(`訂單 ${order.pickupNo} 已作廢，庫存與會員餘額已自動退回`, 'success');
+      pushToast(
+        order.paymentMethod === '儲值扣款'
+          ? `訂單 ${order.pickupNo} 已取消，庫存與會員餘額已自動退還`
+          : `訂單 ${order.pickupNo} 已取消，庫存已加回（請現場退還現金 HK$${order.total}）`,
+        'success'
+      );
     } catch (err) {
       pushToast(`作廢退款失敗：${err?.message || '請重試'}`, 'error');
       throw err;
@@ -477,6 +612,13 @@ export default function App() {
     pushToast('本機演示資料已重置為預設範例', 'info');
   };
 
+  const handleFetchMemberHistory = useCallback(
+    async (memberId) => {
+      return api.getMemberHistory(settings, memberId);
+    },
+    [settings]
+  );
+
   const handleOpenSettingsFromNavbar = () => {
     handleRoleChange('admin', { targetAdminTab: 'settings' });
   };
@@ -507,10 +649,12 @@ export default function App() {
           <PosView
             menu={menu}
             members={members}
+            todayOrders={todayOrders}
             selectedMemberId={selectedMemberId}
             onSelectMember={setSelectedMemberId}
             onOpenTopupModal={handleOpenTopupModal}
             onSubmitOrder={handleSubmitOrder}
+            onVoidOrder={handleVoidOrder}
           />
         )}
 
@@ -523,7 +667,9 @@ export default function App() {
             lastSyncedAt={lastSyncedAt}
             isPolling={isKitchenPolling}
             onManualRefresh={() => pollPendingOrders({ manual: true })}
+            onToggleOrderItem={handleToggleOrderItem}
             onCompleteOrder={handleCompleteOrder}
+            onVoidOrder={handleVoidOrder}
           />
         )}
 
@@ -532,6 +678,7 @@ export default function App() {
             tabRequest={adminTabRequest}
             menu={menu}
             members={members}
+            memberStats={memberStats}
             todayOrders={todayOrders}
             todayLogs={todayLogs}
             settings={settings}
@@ -541,6 +688,7 @@ export default function App() {
             isSyncing={isSyncing}
             onManualSync={handleManualSync}
             onUpdateAutoSyncConfig={handleUpdateAutoSyncConfig}
+            onFetchMemberHistory={handleFetchMemberHistory}
             onSaveSettings={handleSaveSettings}
             onTestConnection={handleTestConnection}
             onResetDemo={handleResetDemo}

@@ -73,3 +73,11 @@ export function getWaitDuration(orderTimeStr, nowMs = Date.now()) {
   }
   return { seconds: diffSec, minutes: mins, text, level };
 }
+
+/**
+ * 解析取餐編號中的今日序號（例如 '#004' -> 4）
+ */
+export function parseDailyOrderSeq(pickupNo) {
+  const match = String(pickupNo || '').match(/(\d+)$/);
+  return match ? parseInt(match[1], 10) : null;
+}
