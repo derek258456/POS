@@ -480,6 +480,7 @@ function handleGetDisplayOrders() {
       pickupNo: o.pickupNo,
       globalOrderNo: o.globalOrderNo,
       memberName: o.memberName || '訪客',
+      itemsText: o.itemsText || '',
       orderTime: o.orderTime,
       completedTime: o.completedTime,
       status: o.status,

@@ -255,6 +255,11 @@ export default function DisplayView({
                         {order.memberName}
                       </div>
                     )}
+                    {order.itemsText && (
+                      <div className="text-xs text-slate-300/90 leading-snug line-clamp-2 w-full">
+                        {order.itemsText}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -339,6 +344,11 @@ export default function DisplayView({
                       {latestReady.memberName}
                     </div>
                   )}
+                  {latestReady.itemsText && (
+                    <div className="inline-block max-w-full px-4 py-2 rounded-2xl bg-black/15 text-base sm:text-lg font-bold text-white leading-snug mb-2">
+                      {latestReady.itemsText}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-center gap-3 mt-2">
                     {latestReady.completedTime && (
                       <div className="text-sm font-mono font-bold text-emerald-100">
@@ -374,6 +384,11 @@ export default function DisplayView({
                           {order.memberName && (
                             <div className="text-sm sm:text-base font-bold text-emerald-50 truncate max-w-full">
                               {order.memberName}
+                            </div>
+                          )}
+                          {order.itemsText && (
+                            <div className="text-xs text-emerald-100/90 leading-snug line-clamp-2 w-full">
+                              {order.itemsText}
                             </div>
                           )}
                           <button

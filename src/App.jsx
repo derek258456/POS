@@ -321,9 +321,11 @@ export default function App() {
           preparing = data.preparingOrders || [];
           ready = data.readyOrders || [];
           serverTime = data.serverTime || '';
-          // 若舊版 GAS 的 getDisplayOrders 尚未回傳 memberName，自動以 getInitData 補齊會員名稱
-          const missingName = [...preparing, ...ready].some((o) => !o.memberName);
-          if (missingName) {
+          // 若舊版 GAS 的 getDisplayOrders 尚未回傳 memberName 或 itemsText，自動以 getInitData 補齊
+          const missingDisplayFields = [...preparing, ...ready].some(
+            (o) => !o.memberName || !o.itemsText
+          );
+          if (missingDisplayFields) {
             const fallback = await api.getInitData(settings);
             const tOrders = fallback.todayOrders || [];
             preparing = tOrders.filter((o) => o.status === '待出餐');
