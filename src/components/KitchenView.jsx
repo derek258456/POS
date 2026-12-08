@@ -433,7 +433,7 @@ export default function KitchenView({
                     }`}
                   >
                     <CheckCircle2 className="w-6 h-6 shrink-0" />
-                    <span>{allItemsDone ? '全部完成・確認出餐' : '一次完成出餐'}</span>
+                    <span>{allItemsDone ? '全部完成・確認出餐' : '全部完成'}</span>
                   </button>
                 </div>
               </article>
