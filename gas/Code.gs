@@ -481,6 +481,7 @@ function handleGetDisplayOrders() {
       globalOrderNo: o.globalOrderNo,
       memberName: o.memberName || '訪客',
       itemsText: o.itemsText || '',
+      note: o.note || '',
       orderTime: o.orderTime,
       completedTime: o.completedTime,
       status: o.status,

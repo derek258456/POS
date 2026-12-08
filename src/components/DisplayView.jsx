@@ -15,6 +15,8 @@ import {
   Check,
   Trash2,
   RotateCcw,
+  FileText,
+  X,
 } from 'lucide-react';
 import { formatTimeOnly, formatDateTime, getTodayDateStr } from '../utils/format.js';
 import { playNewOrderChime, unlockAudio } from '../utils/sound.js';
@@ -65,6 +67,7 @@ export default function DisplayView({
   const [clockText, setClockText] = useState(() => formatTimeOnly(formatDateTime(new Date())));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dismissedKeys, setDismissedKeys] = useState(() => loadDismissedKeys());
+  const [detailOrder, setDetailOrder] = useState(null);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -260,6 +263,14 @@ export default function DisplayView({
                         {order.itemsText}
                       </div>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setDetailOrder(order)}
+                      className="mt-1.5 w-full min-h-[34px] px-2.5 rounded-xl bg-slate-700/80 hover:bg-slate-600 text-slate-100 font-bold text-xs flex items-center justify-center gap-1 transition"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>檢視詳情</span>
+                    </button>
                   </div>
                 ))}
               </div>
@@ -357,6 +368,14 @@ export default function DisplayView({
                     )}
                     <button
                       type="button"
+                      onClick={() => setDetailOrder(latestReady)}
+                      className="min-h-[44px] px-4 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-white font-bold text-sm flex items-center gap-1.5 border border-white/25 transition"
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>檢視詳情</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleDismissOrder(latestReady)}
                       className="min-h-[44px] px-4 rounded-xl bg-slate-950/35 hover:bg-slate-950/55 active:scale-95 text-white font-black text-sm flex items-center gap-1.5 border border-white/25 transition"
                     >
@@ -391,14 +410,24 @@ export default function DisplayView({
                               {order.itemsText}
                             </div>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => handleDismissOrder(order)}
-                            className="w-full min-h-[38px] px-2.5 rounded-xl bg-emerald-700/80 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs flex items-center justify-center gap-1 transition"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>已取餐・清除</span>
-                          </button>
+                          <div className="w-full flex flex-col gap-1.5 mt-1">
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(order)}
+                              className="w-full min-h-[36px] px-2.5 rounded-xl bg-emerald-950/70 hover:bg-emerald-950 text-emerald-100 border border-emerald-500/40 font-bold text-xs flex items-center justify-center gap-1 transition"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>檢視詳情</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDismissOrder(order)}
+                              className="w-full min-h-[38px] px-2.5 rounded-xl bg-emerald-700/80 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs flex items-center justify-center gap-1 transition"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>已取餐・清除</span>
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -409,6 +438,125 @@ export default function DisplayView({
           </div>
         </section>
       </div>
+
+      {/* 完整訂單詳情彈窗（解決品項較多時卡片無法完整顯示的問題） */}
+      {detailOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDetailOrder(null)}
+        >
+          <div
+            className="bg-slate-900 text-white rounded-3xl shadow-2xl border-2 border-slate-700 max-w-md w-full max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* 彈窗標頭 */}
+            <div
+              className={`px-6 py-4 flex items-center justify-between shrink-0 ${
+                detailOrder.status === '已出餐' ? 'bg-emerald-600' : 'bg-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <span className="text-4xl font-black tracking-tight">{detailOrder.pickupNo}</span>
+                <div>
+                  <div className="text-lg font-black leading-tight">
+                    {detailOrder.memberName || '訪客'}
+                  </div>
+                  <div className="text-xs font-bold opacity-90">
+                    {detailOrder.status === '已出餐' ? '請取餐（已出餐）' : '製作中・請稍候'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailOrder(null)}
+                className="p-2 rounded-xl bg-black/20 hover:bg-black/35 text-white transition"
+                aria-label="關閉詳情"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+
+            {/* 完整餐點明細列表（可捲動不裁切） */}
+            <div className="p-6 space-y-4 overflow-y-auto flex-1">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-400">
+                <span>下單時間：{formatTimeOnly(detailOrder.orderTime)}</span>
+                {detailOrder.completedTime && (
+                  <span className="text-emerald-400 font-bold">
+                    出餐時間：{formatTimeOnly(detailOrder.completedTime)}
+                  </span>
+                )}
+              </div>
+
+              {detailOrder.note && (
+                <div className="p-3.5 rounded-2xl bg-amber-400/20 border border-amber-400/50 text-amber-200 text-sm font-black">
+                  📝 備註：{detailOrder.note}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                  完整訂單內容
+                </div>
+                {Array.isArray(detailOrder.items) && detailOrder.items.length > 0 ? (
+                  <div className="space-y-2">
+                    {detailOrder.items.map((it, idx) => (
+                      <div
+                        key={`${it.id || it.name}-${idx}`}
+                        className="px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-between gap-3"
+                      >
+                        <span className="text-lg font-black text-white">{it.name}</span>
+                        <span className="px-3 py-1 rounded-xl bg-amber-400 text-slate-950 font-black text-lg shrink-0">
+                          ×{it.qty}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : detailOrder.itemsText ? (
+                  <div className="space-y-2">
+                    {String(detailOrder.itemsText)
+                      .split(/\s*,\s*/)
+                      .filter(Boolean)
+                      .map((part, idx) => (
+                        <div
+                          key={`${part}-${idx}`}
+                          className="px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black text-white"
+                        >
+                          {part}
+                        </div>
+                      ))}
+                  </div>
+                ) : (
+                  <div className="py-6 text-center text-slate-500 font-bold">無品項明細</div>
+                )}
+              </div>
+            </div>
+
+            {/* 彈窗底部按鈕 */}
+            <div className="px-6 py-4 bg-slate-950/60 border-t border-slate-800 flex gap-3 shrink-0">
+              {detailOrder.status === '已出餐' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDismissOrder(detailOrder);
+                    setDetailOrder(null);
+                  }}
+                  className="flex-1 min-h-[50px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base flex items-center justify-center gap-2 transition"
+                >
+                  <Check className="w-5 h-5" />
+                  <span>已取餐・清除</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDetailOrder(null)}
+                className="flex-1 min-h-[50px] rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-base transition"
+              >
+                關閉
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
