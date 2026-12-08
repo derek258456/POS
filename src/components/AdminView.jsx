@@ -23,6 +23,7 @@ import {
   Trash2,
   UserPlus,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { formatHKD, formatTimeOnly, roundCurrency } from '../utils/format.js';
 import { validateGasUrl } from '../services/api.js';
@@ -68,8 +69,10 @@ export default function AdminView({
   const [voidTarget, setVoidTarget] = useState(null);
   const [voidLoading, setVoidLoading] = useState(false);
 
-  // 餐單編輯草稿
+  // 餐單編輯草稿與搜尋篩選
   const [menuDrafts, setMenuDrafts] = useState({});
+  const [menuQuery, setMenuQuery] = useState('');
+  const [menuFilter, setMenuFilter] = useState('全部'); // '全部' | '低庫存' | '已下架' | 分類名
   const [savingMenuId, setSavingMenuId] = useState('');
   const [newItemForm, setNewItemForm] = useState({
     category: '小食',
@@ -211,6 +214,43 @@ export default function AdminView({
         );
       });
   }, [todayOrders, orderStatusFilter, orderQuery]);
+
+  /* ==================== 2b. 餐單與庫存搜尋篩選（補貨用） ==================== */
+  const menuCategories = useMemo(() => {
+    const base = ['小食', '飲品', '套餐'];
+    const extras = [];
+    menu.forEach((m) => {
+      if (m.category && !base.includes(m.category) && !extras.includes(m.category)) {
+        extras.push(m.category);
+      }
+    });
+    return [...base, ...extras];
+  }, [menu]);
+
+  const lowStockCount = useMemo(
+    () => menu.filter((m) => m.active && Number(m.stock || 0) <= 5).length,
+    [menu]
+  );
+
+  const filteredMenu = useMemo(() => {
+    const q = menuQuery.trim().toLowerCase();
+    return menu.filter((item) => {
+      if (menuFilter === '低庫存') {
+        if (!item.active || Number(item.stock || 0) > 5) return false;
+      } else if (menuFilter === '已下架') {
+        if (item.active) return false;
+      } else if (menuFilter !== '全部') {
+        if (item.category !== menuFilter) return false;
+      }
+
+      if (!q) return true;
+      return (
+        String(item.id || '').toLowerCase().includes(q) ||
+        String(item.name || '').toLowerCase().includes(q) ||
+        String(item.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [menu, menuQuery, menuFilter]);
 
   /* ==================== 3. 會員搜尋 ==================== */
   const filteredMembers = useMemo(() => {
@@ -834,9 +874,116 @@ export default function AdminView({
             </div>
           </form>
 
+          {/* 補貨搜尋與快速篩選列 */}
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={menuQuery}
+                onChange={(e) => setMenuQuery(e.target.value)}
+                placeholder="搜尋品項名稱、編號（如 F001）或分類以快速補貨..."
+                className="w-full min-h-[48px] pl-11 pr-10 rounded-2xl border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-100 outline-none text-sm font-medium"
+              />
+              {menuQuery && (
+                <button
+                  type="button"
+                  onClick={() => setMenuQuery('')}
+                  aria-label="清除搜尋"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMenuFilter('全部')}
+                className={`min-h-[44px] px-4 rounded-2xl font-bold text-xs sm:text-sm transition ${
+                  menuFilter === '全部'
+                    ? 'bg-slate-900 text-amber-400'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                全部 ({menu.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMenuFilter('低庫存')}
+                className={`min-h-[44px] px-4 rounded-2xl font-bold text-xs sm:text-sm flex items-center gap-1.5 transition ${
+                  menuFilter === '低庫存'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : lowStockCount > 0
+                      ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
+                      : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                }`}
+              >
+                <span>低庫存 / 售罄</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[11px] font-black ${
+                    menuFilter === '低庫存'
+                      ? 'bg-white/20 text-white'
+                      : lowStockCount > 0
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {lowStockCount}
+                </span>
+              </button>
+              {menuCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setMenuFilter(cat)}
+                  className={`min-h-[44px] px-3.5 rounded-2xl font-bold text-xs sm:text-sm transition ${
+                    menuFilter === cat
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setMenuFilter('已下架')}
+                className={`min-h-[44px] px-3.5 rounded-2xl font-bold text-xs sm:text-sm transition ${
+                  menuFilter === '已下架'
+                    ? 'bg-slate-700 text-white'
+                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                }`}
+              >
+                已下架
+              </button>
+              <span className="text-xs font-bold text-slate-400 pl-1">
+                顯示 {filteredMenu.length} / {menu.length}
+              </span>
+            </div>
+          </div>
+
           {/* 現有品項批次編輯卡片 */}
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-            {menu.map((item) => {
+          {filteredMenu.length === 0 ? (
+            <div className="bg-white rounded-3xl border-2 border-dashed border-slate-200 py-14 px-6 text-center space-y-3">
+              <div className="text-slate-500 font-bold">
+                找不到符合條件的餐單品項
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuQuery('');
+                  setMenuFilter('全部');
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm transition"
+              >
+                清除搜尋與篩選
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {filteredMenu.map((item) => {
               const draft = menuDrafts[item.id] || {
                 category: item.category,
                 name: item.name,
@@ -981,7 +1128,8 @@ export default function AdminView({
                 </div>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
