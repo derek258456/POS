@@ -8,6 +8,8 @@ import {
   Settings,
   Store,
   Tv,
+  Wallet,
+  Lock,
 } from 'lucide-react';
 
 export default function Navbar({
@@ -23,9 +25,13 @@ export default function Navbar({
   onToggleAutoSync,
   onManualSync,
   onOpenSettings,
+  passwordPolicy,
+  unlockedRoles,
+  onLockAll,
 }) {
   const tabs = [
     { id: 'pos', label: '點餐收銀台', shortLabel: '點餐', icon: ShoppingBag },
+    { id: 'topup', label: '增值餘額', shortLabel: '增值', icon: Wallet },
     { id: 'kitchen', label: '廚房出餐區', shortLabel: '廚房', icon: ChefHat, badge: pendingCount },
     { id: 'display', label: '叫號螢幕', shortLabel: '叫號', icon: Tv },
     { id: 'admin', label: '結算與後台', shortLabel: '後台', icon: BarChart3 },
@@ -143,19 +149,35 @@ export default function Navbar({
             <RefreshCw className={`w-5 h-5 shrink-0 ${isSyncing ? 'animate-spin text-amber-400' : ''}`} />
             <span className="hidden 2xl:inline">手動同步</span>
           </button>
+
+          {unlockedRoles && unlockedRoles.size > 0 && onLockAll && (
+            <button
+              type="button"
+              onClick={onLockAll}
+              title="立即鎖定所有受密碼保護的頁面並返回點餐收銀台"
+              className="min-h-[48px] px-2.5 sm:px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-rose-200 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold transition whitespace-nowrap"
+            >
+              <Lock className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline">鎖定頁面</span>
+            </button>
+          )}
         </div>
 
-        {/* 三角色切換（寬螢幕置中單行；縮放時自動退至第二行，讓連線與更新資訊穩居右上角） */}
+        {/* 角色切換（寬螢幕置中單行；縮放時自動退至第二行，讓連線與更新資訊穩居右上角） */}
         <nav className="flex items-center bg-slate-800/90 p-1 rounded-xl border border-slate-700/80 gap-1 order-3 w-full xl:order-2 xl:w-auto">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = role === tab.id;
+            const needsLockIcon =
+              tab.id !== 'pos' &&
+              Boolean(passwordPolicy?.[tab.id]?.enabled) &&
+              !(unlockedRoles && unlockedRoles.has(tab.id));
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => onRoleChange(tab.id)}
-                className={`flex-1 xl:flex-none min-h-[48px] px-3 sm:px-4 rounded-lg font-bold text-sm sm:text-base flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
+                className={`flex-1 xl:flex-none min-h-[48px] px-3 sm:px-4 rounded-lg font-bold text-sm sm:text-base flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap ${
                   active
                     ? 'bg-amber-400 text-slate-950 shadow-md'
                     : 'text-slate-300 hover:text-white hover:bg-slate-700/80'
@@ -164,6 +186,9 @@ export default function Navbar({
                 <Icon className="w-5 h-5 shrink-0" />
                 <span className="hidden sm:inline">{tab.label}</span>
                 <span className="sm:hidden">{tab.shortLabel}</span>
+                {needsLockIcon && (
+                  <Lock className="w-3.5 h-3.5 opacity-75 shrink-0" aria-label="需要密碼" />
+                )}
                 {tab.badge > 0 && (
                   <span
                     className={`min-w-[24px] h-6 px-1.5 rounded-full text-xs font-black flex items-center justify-center ${

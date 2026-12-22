@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
-import { CheckCircle2, Wallet, Banknote } from 'lucide-react';
-import { formatHKD, parseDailyOrderSeq } from '../utils/format.js';
+import { CheckCircle2, Wallet, Banknote, Tag } from 'lucide-react';
+import { formatHKD } from '../utils/format.js';
 
 export default function OrderSuccessModal({ result, onClose }) {
   useEffect(() => {
@@ -16,9 +16,8 @@ export default function OrderSuccessModal({ result, onClose }) {
 
   if (!result || !result.order) return null;
 
-  const { order, updatedMember } = result;
+  const { order } = result;
   const isMember = order.paymentMethod === '儲值扣款';
-  const dailySeq = parseDailyOrderSeq(order.pickupNo);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -30,18 +29,11 @@ export default function OrderSuccessModal({ result, onClose }) {
             <span>下單成功！已傳送至廚房</span>
           </div>
           <div className="text-emerald-100 text-sm font-bold tracking-wider">
-            請告知顧客取餐編號{dailySeq ? `（今日第 ${dailySeq} 單）` : ''}
+            請告知顧客取餐編號
           </div>
           <div className="text-7xl sm:text-8xl font-black tracking-tight my-2 drop-shadow-sm">
             {order.pickupNo}
           </div>
-          {order.globalOrderNo > 0 && (
-            <div className="mb-2.5">
-              <span className="inline-block px-3 py-0.5 rounded-full bg-black/20 text-emerald-100 text-xs font-mono font-bold">
-                歷史累計第 {order.globalOrderNo} 單
-              </span>
-            </div>
-          )}
           <div className="inline-flex items-center gap-1.5 text-sm font-bold bg-white/15 px-3.5 py-1 rounded-xl">
             {isMember ? <Wallet className="w-4 h-4" /> : <Banknote className="w-4 h-4" />}
             <span>
@@ -50,7 +42,7 @@ export default function OrderSuccessModal({ result, onClose }) {
           </div>
         </div>
 
-        {/* 訂單摘要與餘額 */}
+        {/* 訂單摘要（點餐收銀台依設定不顯示會員餘額） */}
         <div className="p-6 space-y-4">
           <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-2">
             <div className="text-xs font-bold text-slate-500 uppercase">餐點明細</div>
@@ -64,38 +56,28 @@ export default function OrderSuccessModal({ result, onClose }) {
                 </div>
               ))}
             </div>
+
+            {order.discountTotal > 0 && (
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-black text-emerald-700">
+                <span className="inline-flex items-center gap-1">
+                  <Tag className="w-4 h-4" />
+                  <span>套餐優惠自動減免</span>
+                </span>
+                <span>-{formatHKD(order.discountTotal)}</span>
+              </div>
+            )}
+
             <div className="border-t border-slate-200 pt-2.5 flex justify-between items-center">
               <span className="font-bold text-slate-600">本次實付總額</span>
               <span className="text-2xl font-black text-slate-900">{formatHKD(order.total)}</span>
             </div>
+
             {order.note && (
               <div className="mt-2 p-2.5 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 text-sm font-black">
                 📝 備註：{order.note}
               </div>
             )}
           </div>
-
-          {isMember && updatedMember && (
-            <div
-              className={`rounded-2xl p-4 border flex items-center justify-between ${
-                updatedMember.balance < 20
-                  ? 'bg-amber-50 border-amber-300 text-amber-950'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-950'
-              }`}
-            >
-              <div>
-                <div className="text-xs font-bold opacity-75">
-                  {updatedMember.name} ({updatedMember.id}) 最新儲值餘額
-                </div>
-                {updatedMember.balance < 20 && (
-                  <div className="text-xs font-bold text-amber-700 mt-0.5">
-                    ⚠ 餘額低於 HK$20，可提醒顧客下次儲值
-                  </div>
-                )}
-              </div>
-              <div className="text-2xl font-black">{formatHKD(updatedMember.balance)}</div>
-            </div>
-          )}
 
           <button
             type="button"

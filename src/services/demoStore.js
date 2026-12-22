@@ -1,6 +1,62 @@
 import { formatDateTime, getTodayDateStr, roundCurrency } from '../utils/format.js';
+import { calculateComboDiscounts } from '../utils/combos.js';
 
 const DEMO_DB_KEY = 'snack_pos_demo_db_v1';
+
+function createDefaultPasswords(nowStr) {
+  const ts = nowStr || formatDateTime(new Date());
+  return [
+    { role: 'topup', label: '增值餘額', password: '1234', enabled: true, updatedAt: ts },
+    { role: 'kitchen', label: '廚房出餐區', password: '1234', enabled: true, updatedAt: ts },
+    { role: 'display', label: '叫號螢幕', password: '1234', enabled: true, updatedAt: ts },
+    { role: 'admin', label: '結算與後台', password: '8888', enabled: true, updatedAt: ts },
+  ];
+}
+
+function buildPasswordPolicy(passwords = []) {
+  const policy = {};
+  const defaults = createDefaultPasswords();
+  defaults.forEach((def) => {
+    const found = (passwords || []).find((p) => p.role === def.role) || def;
+    const hasPassword = String(found.password || '').trim().length > 0;
+    policy[def.role] = {
+      role: def.role,
+      label: found.label || def.label,
+      enabled: Boolean(found.enabled) && hasPassword,
+      hasPassword,
+      updatedAt: found.updatedAt || '',
+    };
+  });
+  return policy;
+}
+
+function createDefaultCombos() {
+  return [
+    {
+      id: 'C001',
+      name: '魚蛋燒賣雙拼餐優惠',
+      items: [
+        { id: 'F001', qty: 1 },
+        { id: 'F002', qty: 1 },
+        { id: 'D001', qty: 1 },
+      ],
+      itemsText: '咖哩魚蛋（8粒）x1 + 魚肉燒賣（8粒）x1 + 招牌凍檸茶x1',
+      discount: 8,
+      active: true,
+    },
+    {
+      id: 'C002',
+      name: '雞蛋仔下午茶餐優惠',
+      items: [
+        { id: 'F004', qty: 1 },
+        { id: 'D002', qty: 1 },
+      ],
+      itemsText: '原味雞蛋仔x1 + 港式凍奶茶x1',
+      discount: 4,
+      active: true,
+    },
+  ];
+}
 
 function pad(num, size = 3) {
   return String(num).padStart(size, '0');
@@ -29,9 +85,9 @@ function createSeedDatabase() {
     { id: 'D002', category: '飲品', name: '港式凍奶茶', price: 16, costPrice: 4.5, stock: 44, active: true },
     { id: 'D003', category: '飲品', name: '罐裝可樂', price: 10, costPrice: 4, stock: 60, active: true },
     { id: 'D004', category: '飲品', name: '支裝礦泉水', price: 8, costPrice: 2.5, stock: 80, active: true },
-    { id: 'S001', category: '套餐', name: '魚蛋燒賣雙拼餐（配凍檸茶）', price: 36, costPrice: 12, stock: 25, active: true },
-    { id: 'S002', category: '套餐', name: '雞蛋仔下午茶餐（配凍奶茶）', price: 34, costPrice: 11, stock: 20, active: true },
   ];
+
+  const combos = createDefaultCombos();
 
   const members = [
     { id: 'M001', name: '陳大文', phone: '91234567', balance: 156, updatedAt: tOrder1 },
@@ -131,7 +187,9 @@ function createSeedDatabase() {
     { id: 'L0007', time: tOrder2, memberId: 'M002', memberName: '林小美', type: '點餐扣款', amount: -38, balanceAfter: 62, note: '訂單 #002' },
   ];
 
-  return { menu, members, orders, logs };
+  const passwords = createDefaultPasswords(tOpen);
+
+  return { menu, combos, passwords, members, orders, logs };
 }
 
 function loadDb() {
@@ -140,15 +198,22 @@ function loadDb() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.menu) && Array.isArray(parsed.members)) {
-        // 相容舊版演示資料：補齊 costPrice、globalOrderNo 與 item.done
+        // 相容舊版演示資料：補齊 costPrice、globalOrderNo、item.done、combos 與 passwords
         parsed.menu = parsed.menu.map((m) => ({
           ...m,
           costPrice: roundCurrency(m.costPrice || 0),
         }));
+        if (!Array.isArray(parsed.combos)) {
+          parsed.combos = createDefaultCombos();
+        }
+        if (!Array.isArray(parsed.passwords) || parsed.passwords.length === 0) {
+          parsed.passwords = createDefaultPasswords();
+        }
         parsed.orders = (parsed.orders || []).map((o, idx) => ({
           ...o,
           globalOrderNo: Math.floor(Number(o.globalOrderNo || 0)) || idx + 1,
           note: String(o.note || '').trim(),
+          discountTotal: roundCurrency(o.discountTotal || 0),
           items: (o.items || []).map((it) => ({ ...it, done: Boolean(it.done) })),
         }));
         return parsed;
@@ -212,6 +277,8 @@ export const demoStore = {
 
     return {
       menu: db.menu,
+      combos: db.combos || [],
+      passwordPolicy: buildPasswordPolicy(db.passwords),
       members: db.members,
       memberStats,
       pendingOrders,
@@ -359,12 +426,22 @@ export const demoStore = {
       });
     }
 
+    const comboCalc = calculateComboDiscounts(orderItems, db.combos || []);
+    const originalTotal = comboCalc.originalTotal;
+    const discountTotal = comboCalc.discountTotal;
+    const finalTotal = comboCalc.finalTotal;
+    const appliedCombos = comboCalc.appliedCombos;
+
+    const targetMemberId = String(payload.memberId || '').trim();
     let member = null;
+    if (targetMemberId && targetMemberId !== 'GUEST') {
+      member = db.members.find((m) => m.id === targetMemberId) || null;
+    }
+
     if (paymentMethod === '儲值扣款') {
-      member = db.members.find((m) => m.id === payload.memberId);
       if (!member) throw new Error('請先選擇付款會員');
-      if (member.balance < total) {
-        throw new Error(`會員「${member.name}」餘額不足（現有 HK$${member.balance}，需付 HK$${total}）`);
+      if (member.balance < finalTotal) {
+        throw new Error('餘額不足');
       }
     }
 
@@ -388,10 +465,10 @@ export const demoStore = {
       if (target) target.stock -= it.qty;
     }
 
-    // 扣會員餘額並記錄流水帳
+    // 扣會員餘額並記錄流水帳（訪客現金但有選會員時，僅更新最後惠顧時間）
     let newLog = null;
     if (paymentMethod === '儲值扣款' && member) {
-      member.balance = roundCurrency(member.balance - total);
+      member.balance = roundCurrency(member.balance - finalTotal);
       member.updatedAt = nowStr;
       newLog = {
         id: `L${pad(db.logs.length + 1, 4)}`,
@@ -399,11 +476,13 @@ export const demoStore = {
         memberId: member.id,
         memberName: member.name,
         type: '點餐扣款',
-        amount: -total,
+        amount: -finalTotal,
         balanceAfter: member.balance,
-        note: `訂單 ${pickupNo}`,
+        note: `訂單 ${pickupNo}${discountTotal > 0 ? `（已套用套餐優惠 -HK$${discountTotal}）` : ''}`,
       };
       db.logs.push(newLog);
+    } else if (member) {
+      member.updatedAt = nowStr;
     }
 
     const orderNote = String(payload.note || '').trim();
@@ -417,7 +496,10 @@ export const demoStore = {
       items: orderItems,
       itemsJson: JSON.stringify(orderItems),
       itemsText,
-      total,
+      originalTotal,
+      discountTotal,
+      appliedCombos,
+      total: finalTotal,
       paymentMethod,
       status: '待出餐',
       completedTime: '',
@@ -658,5 +740,107 @@ export const demoStore = {
     db.menu.push(item);
     saveDb(db);
     return { item };
+  },
+
+  async saveCombo(payload) {
+    await delay(150);
+    const db = loadDb();
+    if (!Array.isArray(db.combos)) db.combos = [];
+    const name = String(payload.name || '').trim();
+    const discount = roundCurrency(payload.discount || 0);
+    const active = payload.active !== undefined ? Boolean(payload.active) : true;
+    const rawItems = Array.isArray(payload.items) ? payload.items : [];
+    if (!name) throw new Error('請輸入套餐名稱');
+    if (discount <= 0) throw new Error('優惠減免金額必須大於 HK$0');
+    const items = rawItems
+      .map((it) => ({ id: String(it.id || '').trim(), qty: Math.floor(Number(it.qty || 0)) }))
+      .filter((it) => it.id && it.qty > 0);
+    if (items.length === 0) throw new Error('請至少選擇一項套餐包含品項');
+
+    const menuNameById = {};
+    db.menu.forEach((m) => {
+      menuNameById[m.id] = m.name;
+    });
+    const itemsText = items.map((it) => `${menuNameById[it.id] || it.id}x${it.qty}`).join(' + ');
+
+    let id = String(payload.id || '').trim().toUpperCase();
+    const existingIdx = id ? db.combos.findIndex((c) => c.id.toUpperCase() === id) : -1;
+    if (!id) {
+      let maxNum = 0;
+      db.combos.forEach((c) => {
+        const m = String(c.id || '').match(/^C(\d+)$/i);
+        if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+      });
+      id = `C${pad(maxNum + 1, 3)}`;
+    }
+
+    const combo = { id, name, items, itemsText, discount, active };
+    if (existingIdx >= 0) {
+      db.combos[existingIdx] = combo;
+    } else {
+      db.combos.push(combo);
+    }
+    saveDb(db);
+    return { combo };
+  },
+
+  async deleteCombo({ id }) {
+    await delay(150);
+    const db = loadDb();
+    const targetId = String(id || '').trim().toUpperCase();
+    const before = (db.combos || []).length;
+    db.combos = (db.combos || []).filter((c) => c.id.toUpperCase() !== targetId);
+    if (db.combos.length === before) throw new Error(`找不到套餐編號：${targetId}`);
+    saveDb(db);
+    return { deletedId: targetId };
+  },
+
+  async verifyPagePassword({ role, password }) {
+    await delay(120);
+    const targetRole = String(role || '').trim().toLowerCase();
+    if (targetRole === 'pos') return { unlocked: true, role: 'pos' };
+    const db = loadDb();
+    const rec = (db.passwords || []).find((p) => p.role === targetRole);
+    if (!rec) throw new Error(`未知的受保護頁面：${targetRole}`);
+    if (!rec.enabled || !String(rec.password || '').trim()) {
+      return { unlocked: true, role: targetRole };
+    }
+    if (String(password || '').trim() !== String(rec.password || '').trim()) {
+      throw new Error('密碼錯誤，請重新輸入');
+    }
+    return { unlocked: true, role: targetRole, serverTime: formatDateTime(new Date()) };
+  },
+
+  async updatePagePasswords({ currentAdminPassword, updates }) {
+    await delay(160);
+    const db = loadDb();
+    if (!Array.isArray(db.passwords)) {
+      db.passwords = createDefaultPasswords();
+    }
+    const adminRec = db.passwords.find((p) => p.role === 'admin');
+    if (adminRec && adminRec.enabled && String(adminRec.password || '').trim()) {
+      if (String(currentAdminPassword || '').trim() !== String(adminRec.password).trim()) {
+        throw new Error('目前後台密碼驗證失敗，無法修改密碼');
+      }
+    }
+    const list = Array.isArray(updates) ? updates : [];
+    if (list.length === 0) throw new Error('缺少要更新的密碼設定');
+    const nowStr = formatDateTime(new Date());
+    list.forEach((item) => {
+      const targetRole = String(item.role || '').trim().toLowerCase();
+      const rec = db.passwords.find((p) => p.role === targetRole);
+      if (!rec) return;
+      const nextEnabled = item.enabled !== undefined ? Boolean(item.enabled) : rec.enabled;
+      const rawNew = item.password !== undefined && item.password !== null ? String(item.password).trim() : '';
+      const nextPwd = rawNew !== '' ? rawNew : rec.password;
+      if (nextEnabled && !nextPwd) {
+        throw new Error(`「${rec.label}」已啟用密碼保護，密碼不可為空`);
+      }
+      rec.password = nextPwd;
+      rec.enabled = nextEnabled;
+      rec.updatedAt = nowStr;
+    });
+    saveDb(db);
+    return { passwordPolicy: buildPasswordPolicy(db.passwords), serverTime: nowStr };
   },
 };

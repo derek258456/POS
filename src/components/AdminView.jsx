@@ -27,8 +27,13 @@ import {
   Printer,
   Download,
   Calculator,
+  Sparkles,
+  Lock,
+  KeyRound,
+  ShieldCheck,
 } from 'lucide-react';
 import { formatHKD, formatTimeOnly, roundCurrency } from '../utils/format.js';
+import { getComboPriceSummary } from '../utils/combos.js';
 import { validateGasUrl } from '../services/api.js';
 import {
   exportDailySettlementCsv,
@@ -39,6 +44,7 @@ import ConfirmModal from './ConfirmModal.jsx';
 export default function AdminView({
   tabRequest,
   menu,
+  combos = [],
   members,
   memberStats = {},
   todayOrders,
@@ -57,7 +63,13 @@ export default function AdminView({
   onVoidOrder,
   onUpdateMenuItem,
   onAddMenuItem,
-  onOpenTopupModal,
+  onSaveCombo,
+  onDeleteCombo,
+  onNavigateTopup,
+  passwordPolicy = null,
+  verifiedAdminPassword = '',
+  onUpdatePagePasswords,
+  onLockAll,
 }) {
   const [activeTab, setActiveTab] = useState(tabRequest?.tab || 'dashboard');
   const gasInputRef = useRef(null);
@@ -90,6 +102,19 @@ export default function AdminView({
   });
   const [addingItem, setAddingItem] = useState(false);
 
+  // 套餐自動優惠規則表單
+  const [newComboName, setNewComboName] = useState('');
+  const [newComboDiscount, setNewComboDiscount] = useState('5');
+  const [newComboItems, setNewComboItems] = useState([
+    { id: '', qty: '1' },
+    { id: '', qty: '1' },
+  ]);
+  const [comboFormError, setComboFormError] = useState('');
+  const [savingCombo, setSavingCombo] = useState(false);
+  const [togglingComboId, setTogglingComboId] = useState('');
+  const [deleteComboTarget, setDeleteComboTarget] = useState(null);
+  const [deletingCombo, setDeletingCombo] = useState(false);
+
   // 會員搜尋與歷史查詢
   const [memberQuery, setMemberQuery] = useState('');
   const [selectedHistoryMemberId, setSelectedHistoryMemberId] = useState('');
@@ -106,6 +131,52 @@ export default function AdminView({
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+
+  // 頁面存取密碼管理表單（同步儲存於 Google Sheets「頁面密碼」工作表）
+  const PROTECTED_ROLES_META = [
+    { role: 'topup', label: '增值餘額' },
+    { role: 'kitchen', label: '廚房出餐區' },
+    { role: 'display', label: '叫號螢幕' },
+    { role: 'admin', label: '結算與後台' },
+  ];
+  const [pwdDrafts, setPwdDrafts] = useState({
+    topup: { enabled: true, password: '' },
+    kitchen: { enabled: true, password: '' },
+    display: { enabled: true, password: '' },
+    admin: { enabled: true, password: '' },
+  });
+  const [bulkPwdInput, setBulkPwdInput] = useState('');
+  const [currentAdminPwdInput, setCurrentAdminPwdInput] = useState(verifiedAdminPassword || '');
+  const [savingPasswords, setSavingPasswords] = useState(false);
+  const [pwdError, setPwdError] = useState('');
+
+  useEffect(() => {
+    if (!passwordPolicy) return;
+    setPwdDrafts((prev) => ({
+      topup: {
+        enabled: Boolean(passwordPolicy.topup?.enabled),
+        password: prev.topup?.password || '',
+      },
+      kitchen: {
+        enabled: Boolean(passwordPolicy.kitchen?.enabled),
+        password: prev.kitchen?.password || '',
+      },
+      display: {
+        enabled: Boolean(passwordPolicy.display?.enabled),
+        password: prev.display?.password || '',
+      },
+      admin: {
+        enabled: Boolean(passwordPolicy.admin?.enabled),
+        password: prev.admin?.password || '',
+      },
+    }));
+  }, [passwordPolicy]);
+
+  useEffect(() => {
+    if (verifiedAdminPassword) {
+      setCurrentAdminPwdInput(verifiedAdminPassword);
+    }
+  }, [verifiedAdminPassword]);
 
   useEffect(() => {
     setGasUrlInput(settings.gasUrl || '');
@@ -252,8 +323,23 @@ export default function AdminView({
   }, [todayOrders, orderStatusFilter, orderQuery]);
 
   /* ==================== 2b. 餐單與庫存搜尋篩選（補貨用） ==================== */
+  const singleMenuItems = useMemo(
+    () => menu.filter((m) => m.category !== '套餐'),
+    [menu]
+  );
+
+  const newComboPreview = useMemo(() => {
+    const validRows = newComboItems
+      .filter((r) => r.id && Number(r.qty || 0) > 0)
+      .map((r) => ({ id: r.id, qty: Math.max(1, Math.floor(Number(r.qty || 1))) }));
+    return getComboPriceSummary(
+      { items: validRows, discount: Math.max(0, Number(newComboDiscount || 0)) },
+      menu
+    );
+  }, [newComboItems, newComboDiscount, menu]);
+
   const menuCategories = useMemo(() => {
-    const base = ['小食', '飲品', '套餐'];
+    const base = ['小食', '飲品'];
     const extras = [];
     menu.forEach((m) => {
       if (m.category && !base.includes(m.category) && !extras.includes(m.category)) {
@@ -403,6 +489,81 @@ export default function AdminView({
     }
   };
 
+  const handleCreateCombo = async (e) => {
+    e.preventDefault();
+    setComboFormError('');
+    const name = newComboName.trim();
+    const discount = roundCurrency(Number(newComboDiscount || 0));
+    const mergedMap = {};
+    newComboItems.forEach((row) => {
+      const id = String(row.id || '').trim();
+      const qty = Math.floor(Number(row.qty || 0));
+      if (id && qty > 0) {
+        mergedMap[id] = (mergedMap[id] || 0) + qty;
+      }
+    });
+    const normalizedItems = Object.entries(mergedMap).map(([id, qty]) => ({ id, qty }));
+
+    if (!name) {
+      setComboFormError('請輸入套餐優惠名稱');
+      return;
+    }
+    if (normalizedItems.length === 0) {
+      setComboFormError('請至少選擇一項包含的餐點品項');
+      return;
+    }
+    if (Number.isNaN(discount) || discount <= 0) {
+      setComboFormError('優惠減免金額必須大於 HK$0');
+      return;
+    }
+
+    setSavingCombo(true);
+    try {
+      await onSaveCombo({
+        name,
+        items: normalizedItems,
+        discount,
+        active: true,
+      });
+      setNewComboName('');
+      setNewComboDiscount('5');
+      setNewComboItems([
+        { id: '', qty: '1' },
+        { id: '', qty: '1' },
+      ]);
+    } catch (err) {
+      setComboFormError(err?.message || '新增套餐優惠失敗');
+    } finally {
+      setSavingCombo(false);
+    }
+  };
+
+  const handleToggleComboActive = async (combo) => {
+    setTogglingComboId(combo.id);
+    try {
+      await onSaveCombo({
+        id: combo.id,
+        name: combo.name,
+        items: combo.items,
+        discount: combo.discount,
+        active: !combo.active,
+      });
+    } finally {
+      setTogglingComboId('');
+    }
+  };
+
+  const handleConfirmDeleteCombo = async () => {
+    if (!deleteComboTarget) return;
+    setDeletingCombo(true);
+    try {
+      await onDeleteCombo(deleteComboTarget.id);
+      setDeleteComboTarget(null);
+    } finally {
+      setDeletingCombo(false);
+    }
+  };
+
   const handleTestConnection = async () => {
     setTestingConn(true);
     setTestResult(null);
@@ -494,10 +655,56 @@ export default function AdminView({
     });
   };
 
+  const handleApplyBulkPassword = () => {
+    const val = bulkPwdInput.trim();
+    if (!val) return;
+    setPwdDrafts((prev) => ({
+      topup: { ...prev.topup, password: val, enabled: true },
+      kitchen: { ...prev.kitchen, password: val, enabled: true },
+      display: { ...prev.display, password: val, enabled: true },
+      admin: { ...prev.admin, password: val, enabled: true },
+    }));
+    setBulkPwdInput('');
+    setPwdError('');
+  };
+
+  const handleSavePasswordsSubmit = async (e) => {
+    e.preventDefault();
+    if (!onUpdatePagePasswords) return;
+    setPwdError('');
+    if (passwordPolicy?.admin?.enabled && !currentAdminPwdInput.trim()) {
+      setPwdError('請輸入目前的「結算與後台」密碼以確認修改');
+      return;
+    }
+    setSavingPasswords(true);
+    try {
+      const updates = PROTECTED_ROLES_META.map(({ role }) => ({
+        role,
+        enabled: Boolean(pwdDrafts[role]?.enabled),
+        password: String(pwdDrafts[role]?.password || '').trim(),
+      }));
+      await onUpdatePagePasswords({
+        currentAdminPassword: currentAdminPwdInput.trim(),
+        updates,
+      });
+      setPwdDrafts((prev) => ({
+        topup: { ...prev.topup, password: '' },
+        kitchen: { ...prev.kitchen, password: '' },
+        display: { ...prev.display, password: '' },
+        admin: { ...prev.admin, password: '' },
+      }));
+    } catch (err) {
+      setPwdError(err?.message || '儲存頁面密碼失敗');
+    } finally {
+      setSavingPasswords(false);
+    }
+  };
+
   const subTabs = [
     { id: 'dashboard', label: '營收對帳儀表板', icon: BarChart3 },
     { id: 'orders', label: `訂單與作廢退款 (${todayOrders.length})`, icon: ClipboardList },
     { id: 'menu', label: `餐單與庫存 (${menu.length})`, icon: UtensilsCrossed },
+    { id: 'combos', label: `套餐自動優惠規則 (${combos.length})`, icon: Sparkles },
     { id: 'members', label: `會員與流水帳 (${members.length})`, icon: Users },
     { id: 'settings', label: '系統與 GAS 設定', icon: Settings },
   ];
@@ -869,6 +1076,11 @@ export default function AdminView({
                           <div className="font-black text-base text-slate-900">
                             {formatHKD(order.total)}
                           </div>
+                          {Number(order.discountTotal || 0) > 0 && (
+                            <div className="text-[11px] font-black text-emerald-700">
+                              套餐已減 -{formatHKD(order.discountTotal)}
+                            </div>
+                          )}
                           <div className="text-xs font-bold text-slate-500">
                             {order.paymentMethod}
                           </div>
@@ -910,17 +1122,249 @@ export default function AdminView({
         </div>
       )}
 
+      {/* ==================== 3b. 套餐自動優惠規則管理（與餐單與庫存平級） ==================== */}
+      {activeTab === 'combos' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-3xl shadow-sm border-2 border-emerald-200 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900">
+                    套餐自動優惠規則 ({combos.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    點餐時只要購物車包含下列餐點組合，系統即自動減免優惠金額並各自扣除單品庫存
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 現有套餐規則清單 */}
+            {combos.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center text-sm font-bold text-slate-400">
+                目前尚未設定任何套餐自動優惠規則
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {combos.map((combo) => {
+                  const summary = getComboPriceSummary(combo, menu);
+                  const isToggling = togglingComboId === combo.id;
+                  return (
+                    <div
+                      key={combo.id}
+                      className={`p-4 rounded-2xl border-2 flex flex-col justify-between gap-3 transition ${
+                        combo.active
+                          ? 'bg-emerald-50/40 border-emerald-200'
+                          : 'bg-slate-50 border-slate-200 opacity-70'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                            {combo.id}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isToggling}
+                              onClick={() => handleToggleComboActive(combo)}
+                              className={`min-h-[34px] px-3 rounded-xl text-xs font-black transition ${
+                                combo.active
+                                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  : 'bg-slate-300 text-slate-700 hover:bg-slate-400'
+                              }`}
+                            >
+                              {isToggling ? '更新中...' : combo.active ? '● 啟用中' : '○ 已停用'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteComboTarget(combo)}
+                              className="min-h-[34px] px-2.5 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 transition"
+                              aria-label={`刪除套餐 ${combo.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="font-black text-base text-slate-900">{combo.name}</div>
+
+                        <div className="flex flex-wrap gap-1">
+                          {summary.resolvedItems.map((it) => (
+                            <span
+                              key={`${combo.id}-${it.id}`}
+                              className="text-xs font-bold px-2 py-0.5 rounded-lg bg-white border border-emerald-200 text-slate-700"
+                            >
+                              {it.name} ×{it.qty}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-emerald-200/70 flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-black px-2.5 py-1 rounded-xl bg-emerald-600 text-white">
+                          自動減 {formatHKD(summary.discount)}
+                        </span>
+                        <div className="text-right">
+                          <span className="text-xs text-slate-400 line-through mr-1.5">
+                            {formatHKD(summary.originalPrice)}
+                          </span>
+                          <span className="text-lg font-black text-emerald-700">
+                            {formatHKD(summary.comboPrice)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 新增套餐規則表單 */}
+            <form
+              onSubmit={handleCreateCombo}
+              className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3"
+            >
+              <div className="text-sm font-black text-slate-800 flex items-center gap-1.5">
+                <Plus className="w-4 h-4 text-emerald-600" />
+                <span>新增套餐自動優惠規則</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  value={newComboName}
+                  onChange={(e) => setNewComboName(e.target.value)}
+                  placeholder="套餐名稱（例如：腸粉魚蛋飲品餐）"
+                  className="sm:col-span-2 min-h-[46px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-bold"
+                />
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-black text-emerald-700">
+                    減免 HK$
+                  </span>
+                  <input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={newComboDiscount}
+                    onChange={(e) => setNewComboDiscount(e.target.value)}
+                    className="w-full min-h-[46px] pl-20 pr-3 rounded-xl border border-slate-300 bg-white text-sm font-black text-emerald-700"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-600">包含餐點品項（可多選）</span>
+                  <button
+                    type="button"
+                    onClick={() => setNewComboItems((prev) => [...prev, { id: '', qty: '1' }])}
+                    className="text-xs font-black text-emerald-700 hover:text-emerald-900 px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 transition"
+                  >
+                    + 加入品項
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {newComboItems.map((row, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <select
+                        value={row.id}
+                        onChange={(e) =>
+                          setNewComboItems((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, id: e.target.value } : r))
+                          )
+                        }
+                        className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold"
+                      >
+                        <option value="">-- 選擇單品 --</option>
+                        {singleMenuItems.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}（{formatHKD(m.price)}）
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min="1"
+                        max="20"
+                        value={row.qty}
+                        onChange={(e) =>
+                          setNewComboItems((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r))
+                          )
+                        }
+                        aria-label="品項數量"
+                        className="w-16 min-h-[44px] px-2 text-center rounded-xl border border-slate-300 bg-white text-sm font-black"
+                      />
+                      {newComboItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNewComboItems((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="min-h-[44px] px-2.5 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 transition"
+                          aria-label="移除品項"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {comboFormError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                  {comboFormError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="text-xs font-bold text-slate-600">
+                  {newComboPreview.resolvedItems.length > 0 ? (
+                    <>
+                      原價合計 <span className="line-through">{formatHKD(newComboPreview.originalPrice)}</span>{' '}
+                      → 優惠後{' '}
+                      <span className="text-emerald-700 font-black text-sm">
+                        {formatHKD(newComboPreview.comboPrice)}
+                      </span>
+                    </>
+                  ) : (
+                    <span>選擇品項後即可預覽套餐優惠價</span>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingCombo}
+                  className="min-h-[46px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
+                >
+                  {savingCombo ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>儲存套餐優惠規則</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* ==================== 3. 餐單與庫存管理 ==================== */}
       {activeTab === 'menu' && (
         <div className="space-y-4">
-          {/* 新增品項表單 */}
+          {/* 新增單品表單 */}
           <form
             onSubmit={handleCreateMenuItem}
             className="bg-white rounded-3xl shadow-sm border border-slate-200 p-5"
           >
             <h3 className="text-base font-black text-slate-900 mb-3 flex items-center gap-2">
               <Plus className="w-5 h-5 text-amber-500" />
-              <span>新增餐單品項</span>
+              <span>新增單品餐單</span>
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
               <select
@@ -930,7 +1374,6 @@ export default function AdminView({
               >
                 <option value="小食">小食</option>
                 <option value="飲品">飲品</option>
-                <option value="套餐">套餐</option>
               </select>
               <input
                 type="text"
@@ -1250,11 +1693,11 @@ export default function AdminView({
               </div>
               <button
                 type="button"
-                onClick={() => onOpenTopupModal(null, 'new')}
+                onClick={() => onNavigateTopup && onNavigateTopup('', 'new')}
                 className="min-h-[48px] px-4 rounded-2xl bg-amber-400 hover:bg-amber-500 text-slate-950 font-black text-sm flex items-center gap-1.5 transition"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>新增會員 / 儲值</span>
+                <span>前往增值餘額 / 開戶</span>
               </button>
             </div>
 
@@ -1320,11 +1763,11 @@ export default function AdminView({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onOpenTopupModal(m, 'topup');
+                          if (onNavigateTopup) onNavigateTopup(m.id, 'topup');
                         }}
                         className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition"
                       >
-                        儲值
+                        增值
                       </button>
                     </div>
                   </div>
@@ -1525,6 +1968,11 @@ export default function AdminView({
                                     >
                                       {formatHKD(order.total)}
                                     </div>
+                                    {Number(order.discountTotal || 0) > 0 && (
+                                      <div className="text-[11px] font-black text-emerald-700">
+                                        套餐減 -{formatHKD(order.discountTotal)}
+                                      </div>
+                                    )}
                                     <div className="text-[11px] text-slate-500">
                                       {order.paymentMethod}
                                     </div>
@@ -1948,7 +2396,7 @@ export default function AdminView({
               </li>
               <li>
                 上方函式選單選擇 <code className="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300">setupDatabase</code>{' '}
-                點擊「執行」並完成授權，系統將自動建立四張繁體中文工作表與範例資料。
+                點擊「執行」並完成授權，系統將自動建立六張繁體中文工作表（含套餐優惠規則與頁面密碼）與範例資料。
               </li>
               <li>
                 點擊右上角「<span className="text-amber-300 font-bold">部署 &gt; 新增部署作業</span>」，類型選「網頁應用程式」，
@@ -1967,6 +2415,184 @@ export default function AdminView({
               </p>
             </div>
           </div>
+
+          {/* 下方全寬：頁面存取密碼管理（同步儲存於 Google Sheets「頁面密碼」工作表） */}
+          <form
+            onSubmit={handleSavePasswordsSubmit}
+            className="lg:col-span-12 bg-white rounded-3xl shadow-sm border-2 border-slate-200 p-6 space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900">
+                    頁面存取密碼設定（儲存於 Google Sheets）
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-500">
+                    「點餐收銀台」免密碼開放收銀；其餘頁面密碼皆保存於 Google 試算表「頁面密碼」工作表，亦可直接在試算表中修改。
+                  </p>
+                </div>
+              </div>
+              {onLockAll && (
+                <button
+                  type="button"
+                  onClick={onLockAll}
+                  className="min-h-[44px] px-4 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-black text-xs sm:text-sm flex items-center gap-1.5 transition"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>立即鎖定所有受保護頁面</span>
+                </button>
+              )}
+            </div>
+
+            {!passwordPolicy ? (
+              <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-900 text-sm font-bold flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  目前連線的 Google Apps Script 尚未包含「頁面密碼」工作表功能。請將最新{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-amber-200/70">gas/Code.gs</code>{' '}
+                  更新並執行一次 <code className="px-1.5 py-0.5 rounded bg-amber-200/70">setupDatabase()</code>{' '}
+                  後重新部署，即可啟用 Google Sheets 頁面密碼保護。
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* 一鍵套用相同密碼快捷列 */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-2.5">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <span className="text-xs sm:text-sm font-bold text-slate-700">
+                    想將四個頁面設為同一組密碼？
+                  </span>
+                  <input
+                    type="text"
+                    value={bulkPwdInput}
+                    onChange={(e) => setBulkPwdInput(e.target.value)}
+                    placeholder="輸入統一新密碼（如 2468）"
+                    className="min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold w-48"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyBulkPassword}
+                    disabled={!bulkPwdInput.trim()}
+                    className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 font-black text-xs transition disabled:opacity-40"
+                  >
+                    一鍵填入下方四頁
+                  </button>
+                </div>
+
+                {/* 四個受保護頁面設定卡片 */}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                  {PROTECTED_ROLES_META.map(({ role: rKey, label }) => {
+                    const draft = pwdDrafts[rKey] || { enabled: true, password: '' };
+                    const serverRow = passwordPolicy[rKey];
+                    return (
+                      <div
+                        key={rKey}
+                        className={`p-4 rounded-2xl border-2 space-y-3 transition ${
+                          draft.enabled
+                            ? 'bg-white border-slate-300'
+                            : 'bg-slate-50 border-slate-200 opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-black text-slate-900">{label}</div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              ?role={rKey}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPwdDrafts((prev) => ({
+                                ...prev,
+                                [rKey]: { ...prev[rKey], enabled: !prev[rKey]?.enabled },
+                              }))
+                            }
+                            className={`min-h-[34px] px-3 rounded-xl text-xs font-black transition ${
+                              draft.enabled
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {draft.enabled ? '🔒 已啟用' : '🔓 免密碼'}
+                          </button>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-500 mb-1">
+                            設定新密碼（留空維持原密碼）
+                          </label>
+                          <input
+                            type="text"
+                            value={draft.password}
+                            onChange={(e) =>
+                              setPwdDrafts((prev) => ({
+                                ...prev,
+                                [rKey]: { ...prev[rKey], password: e.target.value },
+                              }))
+                            }
+                            placeholder={serverRow?.hasPassword ? '••••••••（留空不變更）' : '請輸入密碼'}
+                            className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 focus:border-amber-500 outline-none text-sm font-black tracking-wider"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {pwdError && (
+                  <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-bold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{pwdError}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-end justify-between gap-3 pt-2 border-t border-slate-100">
+                  {passwordPolicy.admin?.enabled ? (
+                    <div className="flex-1 min-w-[220px] max-w-sm">
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        確認目前「結算與後台」密碼（防止未授權變更）
+                      </label>
+                      <input
+                        type="password"
+                        value={currentAdminPwdInput}
+                        onChange={(e) => {
+                          setCurrentAdminPwdInput(e.target.value);
+                          if (pwdError) setPwdError('');
+                        }}
+                        placeholder="輸入目前後台密碼..."
+                        className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 focus:border-amber-500 outline-none text-sm font-black"
+                      />
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate-500 font-medium">
+                      點選儲存後將立即寫入試算表「頁面密碼」分頁。
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingPasswords}
+                    className="min-h-[50px] px-6 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 font-black text-sm sm:text-base flex items-center gap-2 shadow-md transition disabled:opacity-50"
+                  >
+                    {savingPasswords ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <Save className="w-5 h-5" />
+                    )}
+                    <span>
+                      {settings.demoMode
+                        ? '儲存頁面密碼（本機演示）'
+                        : '儲存頁面密碼至 Google Sheets'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </form>
         </div>
       )}
 
@@ -1994,6 +2620,18 @@ export default function AdminView({
         confirmText="確認取消並退款"
         onConfirm={handleConfirmVoid}
         onCancel={() => !voidLoading && setVoidTarget(null)}
+      />
+
+      {/* 刪除套餐優惠規則確認對話框 */}
+      <ConfirmModal
+        open={Boolean(deleteComboTarget)}
+        danger
+        loading={deletingCombo}
+        title={`刪除套餐優惠「${deleteComboTarget?.name || ''}」？`}
+        description="刪除後，點餐收銀台將不再自動套用此套餐優惠減免（不影響已成立的歷史訂單）。"
+        confirmText="確認刪除"
+        onConfirm={handleConfirmDeleteCombo}
+        onCancel={() => !deletingCombo && setDeleteComboTarget(null)}
       />
 
       {/* 重置演示資料確認對話框 */}

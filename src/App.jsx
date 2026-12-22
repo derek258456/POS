@@ -1,17 +1,42 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Navbar from './components/Navbar.jsx';
 import PosView from './components/PosView.jsx';
+import TopupView from './components/TopupView.jsx';
 import KitchenView from './components/KitchenView.jsx';
 import DisplayView from './components/DisplayView.jsx';
 import AdminView from './components/AdminView.jsx';
-import TopupModal from './components/TopupModal.jsx';
+import PageLockScreen from './components/PageLockScreen.jsx';
 import OrderSuccessModal from './components/OrderSuccessModal.jsx';
 import Toast from './components/Toast.jsx';
 import { api, loadSettings, saveSettings, isUsingDemoMode, validateGasUrl } from './services/api.js';
 import { formatTimeOnly, formatDateTime } from './utils/format.js';
-import { playNewOrderChime } from './utils/sound.js';
+import { playNewOrderChime, speakCantonesePickupNumber } from './utils/sound.js';
 
-const VALID_ROLES = ['pos', 'kitchen', 'display', 'admin'];
+const VALID_ROLES = ['pos', 'topup', 'kitchen', 'display', 'admin'];
+const PROTECTED_ROLES = ['topup', 'kitchen', 'display', 'admin'];
+const SESSION_UNLOCKED_KEY = 'snack_pos_unlocked_roles_v1';
+
+function loadUnlockedRoles() {
+  try {
+    const raw = sessionStorage.getItem(SESSION_UNLOCKED_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) {
+      return new Set(arr.filter((r) => PROTECTED_ROLES.includes(r)));
+    }
+  } catch (err) {
+    // 忽略讀取錯誤
+  }
+  return new Set();
+}
+
+function saveUnlockedRoles(roleSet) {
+  try {
+    sessionStorage.setItem(SESSION_UNLOCKED_KEY, JSON.stringify(Array.from(roleSet)));
+  } catch (err) {
+    // 忽略儲存錯誤
+  }
+}
 
 function getRoleFromUrl() {
   try {
@@ -49,6 +74,11 @@ export default function App() {
 
   // 核心資料狀態
   const [menu, setMenu] = useState([]);
+  const [combos, setCombos] = useState([]);
+  const [passwordPolicy, setPasswordPolicy] = useState(null);
+  const [policyLoaded, setPolicyLoaded] = useState(false);
+  const [unlockedRoles, setUnlockedRoles] = useState(() => loadUnlockedRoles());
+  const [verifiedAdminPassword, setVerifiedAdminPassword] = useState('');
   const [members, setMembers] = useState([]);
   const [memberStats, setMemberStats] = useState({});
   const [pendingOrders, setPendingOrders] = useState([]);
@@ -62,10 +92,10 @@ export default function App() {
 
   // POS & UI 狀態
   const [selectedMemberId, setSelectedMemberId] = useState('');
-  const [topupModalState, setTopupModalState] = useState({
-    open: false,
-    member: null,
+  const [topupPageTarget, setTopupPageTarget] = useState({
+    memberId: '',
     mode: 'topup',
+    seq: 0,
   });
   const [orderSuccessResult, setOrderSuccessResult] = useState(null);
 
@@ -155,6 +185,11 @@ export default function App() {
 
         const syncedTime = formatTimeOnly(data.serverTime || formatDateTime(new Date()));
         setMenu(data.menu || []);
+        if (Array.isArray(data.combos)) {
+          setCombos(data.combos);
+        }
+        setPasswordPolicy(data.passwordPolicy || null);
+        setPolicyLoaded(true);
         setMembers(data.members || []);
         if (data.memberStats) {
           setMemberStats(data.memberStats);
@@ -194,6 +229,7 @@ export default function App() {
         }
       } catch (err) {
         const msg = err?.message || '無法連線至後端';
+        setPolicyLoaded(true);
         setConnectionStatus(demo ? 'demo' : 'error');
         setLastSyncError(demo ? '' : msg);
         if (!silent) {
@@ -207,6 +243,13 @@ export default function App() {
     [pushToast]
   );
 
+  // 判斷目前頁面是否受密碼鎖定（僅「點餐收銀台 pos」免密碼）
+  const isCheckingLock = role !== 'pos' && !policyLoaded && !unlockedRoles.has(role);
+  const isRoleLocked =
+    role !== 'pos' &&
+    Boolean(passwordPolicy?.[role]?.enabled) &&
+    !unlockedRoles.has(role);
+
   // 初始載入與連線模式變更時重新同步
   const settingsDataKey = `${settings.demoMode}|${settings.gasUrl}|${settings.sheetUrl}`;
   useEffect(() => {
@@ -214,9 +257,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsDataKey, fetchInitData]);
 
-  // 切換至 Admin 或 POS 時背景更新一次，確保帳目與庫存為最新
+  // 切換至 Admin、POS 或增值頁時背景更新一次，確保帳目、餘額與庫存為最新
   useEffect(() => {
-    if (role === 'admin' || role === 'pos') {
+    if (role === 'admin' || role === 'pos' || role === 'topup') {
       fetchInitData(settings, { silent: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -237,7 +280,7 @@ export default function App() {
   useEffect(() => {
     if (!settings.autoSync) return;
     const handleVisibilityChange = () => {
-      if (document.hidden) return;
+      if (document.hidden || isRoleLocked || isCheckingLock) return;
       if (role === 'kitchen') {
         pollPendingOrders();
       } else if (role === 'display') {
@@ -249,7 +292,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [role, settings, fetchInitData]);
+  }, [role, isRoleLocked, isCheckingLock, settings, fetchInitData]);
 
   // 廚房 KDS 輕量輪詢（getPendingOrders）
   const pollPendingOrders = useCallback(
@@ -293,9 +336,9 @@ export default function App() {
     [settings, pushToast]
   );
 
-  // KDS 每 4 秒自動輪詢（跟隨自動同步開關，關閉時仍可手動整理）
+  // KDS 每 4 秒自動輪詢（跟隨自動同步開關，未解鎖前不輪詢）
   useEffect(() => {
-    if (role !== 'kitchen') return;
+    if (role !== 'kitchen' || isRoleLocked || isCheckingLock) return;
     pollPendingOrders();
     if (!settings.autoSync) return;
     const intervalId = setInterval(() => {
@@ -303,7 +346,7 @@ export default function App() {
       pollPendingOrders();
     }, 4000);
     return () => clearInterval(intervalId);
-  }, [role, settings.autoSync, pollPendingOrders]);
+  }, [role, isRoleLocked, isCheckingLock, settings.autoSync, pollPendingOrders]);
 
   // 顧客叫號取餐螢幕輪詢（getDisplayOrders，若舊版 GAS 尚未部署該路由則自動回退至 getInitData）
   const pollDisplayOrders = useCallback(
@@ -359,9 +402,11 @@ export default function App() {
         }
 
         if (initializedReadyRef.current) {
-          const hasNewReady = ready.some((o) => !seenReadyKeysRef.current.has(makeOrderKey(o)));
-          if (hasNewReady && displaySoundEnabledRef.current) {
-            playNewOrderChime();
+          const newReadyOrders = ready.filter(
+            (o) => !seenReadyKeysRef.current.has(makeOrderKey(o))
+          );
+          if (newReadyOrders.length > 0 && displaySoundEnabledRef.current) {
+            speakCantonesePickupNumber(newReadyOrders[0].pickupNo, { withChime: true });
           }
         }
         seenReadyKeysRef.current = new Set(ready.map(makeOrderKey));
@@ -387,9 +432,9 @@ export default function App() {
     [settings, pushToast]
   );
 
-  // 叫號螢幕每 4 秒自動輪詢
+  // 叫號螢幕每 4 秒自動輪詢（未解鎖前不輪詢）
   useEffect(() => {
-    if (role !== 'display') return;
+    if (role !== 'display' || isRoleLocked || isCheckingLock) return;
     pollDisplayOrders();
     if (!settings.autoSync) return;
     const intervalId = setInterval(() => {
@@ -397,7 +442,7 @@ export default function App() {
       pollDisplayOrders();
     }, 4000);
     return () => clearInterval(intervalId);
-  }, [role, settings.autoSync, pollDisplayOrders]);
+  }, [role, isRoleLocked, isCheckingLock, settings.autoSync, pollDisplayOrders]);
 
   /* ==================== 業務操作處理 ==================== */
 
@@ -440,7 +485,11 @@ export default function App() {
       }
       setOrderSuccessResult(res);
     } catch (err) {
-      pushToast(err?.message || '下單失敗，請檢查庫存或會員餘額', 'error');
+      const rawMsg = String(err?.message || '');
+      const displayMsg = rawMsg.includes('餘額不足')
+        ? '餘額不足'
+        : rawMsg || '下單失敗，請檢查庫存或會員餘額';
+      pushToast(displayMsg, 'error');
       // 失敗時自動重抓最新庫存與餘額，避免畫面停留在舊狀態
       fetchInitData(settings, { silent: true });
       throw err;
@@ -551,24 +600,6 @@ export default function App() {
         setTodayOrders((prev) =>
           prev.map((o) => (makeOrderKey(o) === key ? res.order : o))
         );
-        if (res.order.memberId && res.order.memberId !== 'GUEST') {
-          setMemberStats((prev) => {
-            const cur = prev[res.order.memberId];
-            if (!cur) return prev;
-            return {
-              ...prev,
-              [res.order.memberId]: {
-                ...cur,
-                lifetimeSpend: Math.max(
-                  0,
-                  Math.round((cur.lifetimeSpend - Number(res.order.total || 0)) * 100) / 100
-                ),
-                orderCount: Math.max(0, cur.orderCount - 1),
-                voidedCount: cur.voidedCount + 1,
-              },
-            };
-          });
-        }
       }
       pushToast(`取餐編號 ${order.pickupNo} 已完成出餐`, 'success');
     } catch (err) {
@@ -664,6 +695,93 @@ export default function App() {
     }
   };
 
+  // 5b. 新增 / 更新 / 刪除套餐自動優惠規則（Admin）
+  const handleSaveCombo = async (payload) => {
+    try {
+      const res = await api.saveCombo(settings, payload);
+      if (Array.isArray(res.combos)) {
+        setCombos(res.combos);
+      } else if (res.combo) {
+        setCombos((prev) => {
+          const exists = prev.some((c) => c.id === res.combo.id);
+          return exists
+            ? prev.map((c) => (c.id === res.combo.id ? res.combo : c))
+            : [...prev, res.combo];
+        });
+      }
+      pushToast(`已儲存套餐優惠「${res.combo?.name || payload.name}」`, 'success');
+      return res;
+    } catch (err) {
+      pushToast(`儲存套餐優惠失敗：${err?.message || '請重試'}`, 'error');
+      throw err;
+    }
+  };
+
+  const handleDeleteCombo = async (id) => {
+    try {
+      const res = await api.deleteCombo(settings, { id });
+      if (Array.isArray(res.combos)) {
+        setCombos(res.combos);
+      } else {
+        setCombos((prev) => prev.filter((c) => c.id !== id));
+      }
+      pushToast('已刪除套餐優惠規則', 'info');
+    } catch (err) {
+      pushToast(`刪除套餐優惠失敗：${err?.message || '請重試'}`, 'error');
+    }
+  };
+
+  // 6b. 驗證頁面密碼、更新密碼與一鍵鎖定
+  const handleVerifyPagePassword = async (targetRole, password) => {
+    await api.verifyPagePassword(settings, { role: targetRole, password });
+    setUnlockedRoles((prev) => {
+      const next = new Set(prev);
+      next.add(targetRole);
+      saveUnlockedRoles(next);
+      return next;
+    });
+    if (targetRole === 'admin') {
+      setVerifiedAdminPassword(password);
+    }
+    const labelMap = {
+      topup: '增值餘額',
+      kitchen: '廚房出餐區',
+      display: '叫號螢幕',
+      admin: '結算與後台',
+    };
+    pushToast(`已解鎖「${labelMap[targetRole] || targetRole}」`, 'success');
+  };
+
+  const handleUpdatePagePasswords = async (payload) => {
+    const res = await api.updatePagePasswords(settings, payload);
+    if (res?.passwordPolicy) {
+      setPasswordPolicy(res.passwordPolicy);
+    }
+    const adminUpdate = (payload.updates || []).find((u) => u.role === 'admin');
+    if (adminUpdate && String(adminUpdate.password || '').trim()) {
+      setVerifiedAdminPassword(String(adminUpdate.password).trim());
+    }
+    pushToast(
+      isUsingDemoMode(settings)
+        ? '已更新頁面密碼（本機演示模式）'
+        : '已更新頁面密碼並同步儲存至 Google Sheets',
+      'success'
+    );
+    return res;
+  };
+
+  const handleLockAllPages = () => {
+    const empty = new Set();
+    setUnlockedRoles(empty);
+    saveUnlockedRoles(empty);
+    setVerifiedAdminPassword('');
+    setDisplayKioskMode(false);
+    if (role !== 'pos') {
+      handleRoleChange('pos');
+    }
+    pushToast('已鎖定所有受保護頁面', 'info');
+  };
+
   // 6. 儲存連線設定與演示模式切換
   const handleSaveSettings = (next) => {
     if (!next.demoMode) {
@@ -673,7 +791,16 @@ export default function App() {
         return false;
       }
     }
+    const prevModeKey = `${settings.demoMode}|${settings.gasUrl}`;
     const saved = saveSettings(next);
+    const nextModeKey = `${saved.demoMode}|${saved.gasUrl}`;
+    if (prevModeKey !== nextModeKey) {
+      const empty = new Set();
+      setUnlockedRoles(empty);
+      saveUnlockedRoles(empty);
+      setVerifiedAdminPassword('');
+      setPolicyLoaded(false);
+    }
     setSettings(saved);
     setResolvedSheetUrl(saved.sheetUrl || '');
     setLastSyncError('');
@@ -745,13 +872,18 @@ export default function App() {
     handleRoleChange('admin', { targetAdminTab: 'settings' });
   };
 
-  const handleOpenTopupModal = (member = null, mode = 'topup') => {
-    setTopupModalState({ open: true, member, mode });
+  const handleNavigateTopup = (memberId = '', mode = 'topup') => {
+    setTopupPageTarget((prev) => ({
+      memberId: memberId || '',
+      mode: mode || 'topup',
+      seq: prev.seq + 1,
+    }));
+    handleRoleChange('topup');
   };
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col">
-      {!(role === 'display' && displayKioskMode) && (
+      {!(role === 'display' && displayKioskMode && !isRoleLocked && !isCheckingLock) && (
         <Navbar
           role={role}
           onRoleChange={handleRoleChange}
@@ -765,24 +897,54 @@ export default function App() {
           onToggleAutoSync={handleToggleAutoSync}
           onManualSync={handleManualSync}
           onOpenSettings={handleOpenSettingsFromNavbar}
+          passwordPolicy={passwordPolicy}
+          unlockedRoles={unlockedRoles}
+          onLockAll={handleLockAllPages}
         />
       )}
 
-      <main className={`flex-1 ${role === 'display' ? '' : 'pb-8'}`}>
+      <main className={`flex-1 ${role === 'display' && !isRoleLocked && !isCheckingLock ? '' : 'pb-8'}`}>
         {role === 'pos' && (
           <PosView
             menu={menu}
+            combos={combos}
             members={members}
             todayOrders={todayOrders}
             selectedMemberId={selectedMemberId}
             onSelectMember={setSelectedMemberId}
-            onOpenTopupModal={handleOpenTopupModal}
             onSubmitOrder={handleSubmitOrder}
             onVoidOrder={handleVoidOrder}
           />
         )}
 
-        {role === 'kitchen' && (
+        {isCheckingLock && (
+          <div className="min-h-[calc(100vh-88px)] flex items-center justify-center p-6">
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-200 px-8 py-6 text-slate-600 font-bold text-base">
+              正在檢查頁面存取權限...
+            </div>
+          </div>
+        )}
+
+        {!isCheckingLock && isRoleLocked && (
+          <PageLockScreen
+            role={role}
+            isDemoMode={isUsingDemoMode(settings)}
+            onVerify={handleVerifyPagePassword}
+            onBackToPos={() => handleRoleChange('pos')}
+          />
+        )}
+
+        {!isCheckingLock && !isRoleLocked && role === 'topup' && (
+          <TopupView
+            members={members}
+            todayLogs={todayLogs}
+            initialMemberId={topupPageTarget.memberId}
+            initialMode={topupPageTarget.mode}
+            onSubmitTopup={handleTopupSubmit}
+          />
+        )}
+
+        {!isCheckingLock && !isRoleLocked && role === 'kitchen' && (
           <KitchenView
             pendingOrders={pendingOrders}
             soundEnabled={soundEnabled}
@@ -797,7 +959,7 @@ export default function App() {
           />
         )}
 
-        {role === 'display' && (
+        {!isCheckingLock && !isRoleLocked && role === 'display' && (
           <DisplayView
             preparingOrders={pendingOrders}
             readyOrders={displayReadyOrders}
@@ -812,10 +974,11 @@ export default function App() {
           />
         )}
 
-        {role === 'admin' && (
+        {!isCheckingLock && !isRoleLocked && role === 'admin' && (
           <AdminView
             tabRequest={adminTabRequest}
             menu={menu}
+            combos={combos}
             members={members}
             memberStats={memberStats}
             todayOrders={todayOrders}
@@ -834,20 +997,16 @@ export default function App() {
             onVoidOrder={handleVoidOrder}
             onUpdateMenuItem={handleUpdateMenuItem}
             onAddMenuItem={handleAddMenuItem}
-            onOpenTopupModal={handleOpenTopupModal}
+            onSaveCombo={handleSaveCombo}
+            onDeleteCombo={handleDeleteCombo}
+            onNavigateTopup={handleNavigateTopup}
+            passwordPolicy={passwordPolicy}
+            verifiedAdminPassword={verifiedAdminPassword}
+            onUpdatePagePasswords={handleUpdatePagePasswords}
+            onLockAll={handleLockAllPages}
           />
         )}
       </main>
-
-      {/* 快捷開戶 / 現場儲值彈窗 */}
-      <TopupModal
-        open={topupModalState.open}
-        members={members}
-        initialMember={topupModalState.member}
-        initialMode={topupModalState.mode}
-        onClose={() => setTopupModalState((s) => ({ ...s, open: false }))}
-        onSubmit={handleTopupSubmit}
-      />
 
       {/* 下單成功特大取餐編號彈窗 */}
       <OrderSuccessModal

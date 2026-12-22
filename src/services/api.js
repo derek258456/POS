@@ -268,4 +268,32 @@ export const api = {
     }
     return gasPost(settings.gasUrl, 'addMenuItem', payload);
   },
+
+  async saveCombo(settings, payload) {
+    if (isUsingDemoMode(settings)) {
+      return demoStore.saveCombo(payload);
+    }
+    return gasPost(settings.gasUrl, 'saveCombo', payload);
+  },
+
+  async deleteCombo(settings, payload) {
+    if (isUsingDemoMode(settings)) {
+      return demoStore.deleteCombo(payload);
+    }
+    return gasPost(settings.gasUrl, 'deleteCombo', payload);
+  },
+
+  async verifyPagePassword(settings, payload) {
+    if (isUsingDemoMode(settings)) {
+      return demoStore.verifyPagePassword(payload);
+    }
+    return gasPost(settings.gasUrl, 'verifyPagePassword', payload);
+  },
+
+  async updatePagePasswords(settings, payload) {
+    if (isUsingDemoMode(settings)) {
+      return demoStore.updatePagePasswords(payload);
+    }
+    return gasPost(settings.gasUrl, 'updatePagePasswords', payload);
+  },
 };

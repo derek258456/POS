@@ -21,13 +21,16 @@ const LOCK_TIMEOUT_MS = 10000; // 排他鎖定最多等待 10 秒
 const SHEET_NAMES = {
   MEMBERS: '會員資料',
   MENU: '餐單庫存',
+  COMBOS: '套餐優惠',
   ORDERS: '訂單紀錄',
   LOGS: '儲值與扣款流水帳',
+  PASSWORDS: '頁面密碼',
 };
 
 const HEADERS = {
   MEMBERS: ['會員編號', '姓名', '電話', '儲值餘額', '最後更新時間'],
   MENU: ['品項編號', '分類', '品項名稱', '單價', '剩餘庫存', '上架狀態', '成本價'],
+  COMBOS: ['套餐編號', '套餐名稱', '包含品項JSON', '包含品項文字', '優惠減免金額', '啟用狀態'],
   ORDERS: [
     '取餐編號',
     '下單時間',
@@ -41,9 +44,18 @@ const HEADERS = {
     '出餐時間',
     '累計單號',
     '備註',
+    '套餐優惠減免',
   ],
   LOGS: ['流水號', '時間', '會員編號', '會員姓名', '交易類型', '變動金額', '交易後餘額', '備註'],
+  PASSWORDS: ['頁面代碼', '頁面名稱', '存取密碼', '啟用保護', '最後更新時間'],
 };
+
+const PROTECTED_ROLE_DEFAULTS = [
+  { role: 'topup', label: '增值餘額', password: '1234', enabled: true },
+  { role: 'kitchen', label: '廚房出餐區', password: '1234', enabled: true },
+  { role: 'display', label: '叫號螢幕', password: '1234', enabled: true },
+  { role: 'admin', label: '結算與後台', password: '8888', enabled: true },
+];
 
 /**
  * 開啟 Google 試算表時自動新增快捷選單，方便現場管理員一鍵初始化
@@ -73,12 +85,22 @@ function setupDatabase() {
   const menuSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.MENU, HEADERS.MENU, '#065f46', [
     100, 100, 180, 90, 100, 100, 95,
   ]);
+  const combosSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.COMBOS, HEADERS.COMBOS, '#b45309', [
+    100, 180, 260, 260, 110, 95,
+  ]);
   const ordersSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.ORDERS, HEADERS.ORDERS, '#7c2d12', [
-    100, 175, 100, 110, 260, 280, 95, 115, 100, 175, 95, 180,
+    100, 175, 100, 110, 260, 280, 95, 115, 100, 175, 95, 180, 110,
   ]);
   const logsSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.LOGS, HEADERS.LOGS, '#4c1d95', [
     150, 175, 100, 110, 110, 100, 110, 220,
   ]);
+  const passwordsSheet = ensureSheetWithHeaders(
+    ss,
+    SHEET_NAMES.PASSWORDS,
+    HEADERS.PASSWORDS,
+    '#334155',
+    [110, 140, 150, 100, 180]
+  );
 
   // 設定文字格式欄位，避免 Google Sheets 自動去掉電話前導 0 或誤判取餐編號
   membersSheet.getRange('A2:C1000').setNumberFormat('@');
@@ -90,15 +112,22 @@ function setupDatabase() {
   menuSheet.getRange('E2:E1000').setNumberFormat('0');
   menuSheet.getRange('G2:G1000').setNumberFormat('0.00');
 
+  combosSheet.getRange('A2:D1000').setNumberFormat('@');
+  combosSheet.getRange('E2:E1000').setNumberFormat('0.00');
+
   ordersSheet.getRange('A2:F1000').setNumberFormat('@');
   ordersSheet.getRange('G2:G1000').setNumberFormat('0.00');
   ordersSheet.getRange('H2:J1000').setNumberFormat('@');
   ordersSheet.getRange('K2:K1000').setNumberFormat('0');
   ordersSheet.getRange('L2:L1000').setNumberFormat('@');
+  ordersSheet.getRange('M2:M1000').setNumberFormat('0.00');
 
   logsSheet.getRange('A2:E1000').setNumberFormat('@');
   logsSheet.getRange('F2:G1000').setNumberFormat('0.00');
   logsSheet.getRange('H2:H1000').setNumberFormat('@');
+
+  passwordsSheet.getRange('A2:C100').setNumberFormat('@');
+  passwordsSheet.getRange('E2:E100').setNumberFormat('@');
 
   // 2. 填入範例測試會員（僅於資料表為空時寫入，避免覆蓋正式資料）
   if (membersSheet.getLastRow() === 1) {
@@ -148,6 +177,12 @@ function setupDatabase() {
     ];
     menuSheet.getRange(2, 1, sampleMenu.length, HEADERS.MENU.length).setValues(sampleMenu);
   }
+
+  // 3b. 填入範例自動套餐優惠規則（僅於資料表為空時寫入）
+  seedDefaultCombosIfEmpty(combosSheet);
+
+  // 3c. 填入預設頁面存取密碼（僅補齊缺少的頁面代碼，不覆蓋已設定密碼）
+  seedDefaultPasswordsIfMissing(passwordsSheet, nowStr);
 
   // 4. 舊試算表無痛升級：自動補齊既有品項的「成本價」與既有訂單的「累計單號」（不覆蓋現有資料）
   const menuLastRow = menuSheet.getLastRow();
@@ -322,6 +357,14 @@ function doPost(e) {
         return jsonResponse({ ok: true, data: withScriptLock(function () { return handleUpdateMenuItem(payload); }) });
       case 'addMenuItem':
         return jsonResponse({ ok: true, data: withScriptLock(function () { return handleAddMenuItem(payload); }) });
+      case 'saveCombo':
+        return jsonResponse({ ok: true, data: withScriptLock(function () { return handleSaveCombo(payload); }) });
+      case 'deleteCombo':
+        return jsonResponse({ ok: true, data: withScriptLock(function () { return handleDeleteCombo(payload); }) });
+      case 'verifyPagePassword':
+        return jsonResponse({ ok: true, data: handleVerifyPagePassword(payload) });
+      case 'updatePagePasswords':
+        return jsonResponse({ ok: true, data: withScriptLock(function () { return handleUpdatePagePasswords(payload); }) });
       default:
         return jsonResponse({ ok: false, error: '未知的 POST action：' + action });
     }
@@ -342,6 +385,8 @@ function handleGetInitData() {
   const todayStr = getTodayDateStr();
 
   const menu = readMenu(ss);
+  const combos = readCombos(ss);
+  const passwordPolicy = getPasswordPolicy(ss);
   const members = readMembers(ss);
   const allOrders = readOrders(ss);
   const todayOrders = allOrders.filter(function (o) {
@@ -374,6 +419,8 @@ function handleGetInitData() {
 
   return {
     menu: menu,
+    combos: combos,
+    passwordPolicy: passwordPolicy,
     members: members,
     memberStats: memberStats,
     pendingOrders: pendingOrders,
@@ -589,14 +636,19 @@ function handleCreateOrder(payload) {
     });
   });
 
-  // 若為會員儲值扣款，驗證會員並檢查餘額
+  // 計算套餐自動優惠減免（以最新啟用中的套餐規則由後端權威計算）
+  const activeCombos = readCombos(ss);
+  const comboCalc = calculateComboDiscountsGas(orderItems, activeCombos);
+  const originalTotal = comboCalc.originalTotal;
+  const discountTotal = comboCalc.discountTotal;
+  const finalTotal = comboCalc.finalTotal;
+  const appliedCombos = comboCalc.appliedCombos;
+
+  // 查找會員（會員儲值扣款必選且需驗證餘額；訪客現金可選填會員以累計消費歷史）
+  const targetMemberId = String(payload.memberId || '').trim();
   let memberRecord = null;
   let memberRowIndex = -1;
-  if (paymentMethod === '儲值扣款') {
-    const targetMemberId = String(payload.memberId || '').trim();
-    if (!targetMemberId) {
-      throw new Error('請先選擇付款會員');
-    }
+  if (targetMemberId && targetMemberId !== 'GUEST') {
     const memberValues = membersSheet.getDataRange().getValues();
     for (let i = 1; i < memberValues.length; i++) {
       if (String(memberValues[i][0] || '').trim() === targetMemberId) {
@@ -611,19 +663,17 @@ function handleCreateOrder(payload) {
         break;
       }
     }
+  }
+
+  if (paymentMethod === '儲值扣款') {
+    if (!targetMemberId || targetMemberId === 'GUEST') {
+      throw new Error('請先選擇付款會員');
+    }
     if (!memberRecord) {
       throw new Error('找不到會員編號：' + targetMemberId);
     }
-    if (memberRecord.balance < totalAmount) {
-      throw new Error(
-        '會員「' +
-          memberRecord.name +
-          '」餘額不足（現有 HK$' +
-          memberRecord.balance +
-          '，需付 HK$' +
-          totalAmount +
-          '）'
-      );
+    if (memberRecord.balance < finalTotal) {
+      throw new Error('餘額不足');
     }
   }
 
@@ -644,24 +694,28 @@ function handleCreateOrder(payload) {
     m.stock = newStock;
   });
 
-  // 2. 扣除會員餘額並寫入流水帳
+  // 2. 扣除會員餘額並寫入流水帳（若為現金付款但有選會員，則僅更新最後惠顧時間）
   let newLog = null;
   if (paymentMethod === '儲值扣款' && memberRecord) {
-    const newBalance = roundCurrency(memberRecord.balance - totalAmount);
+    const newBalance = roundCurrency(memberRecord.balance - finalTotal);
     membersSheet.getRange(memberRowIndex, 4, 1, 2).setValues([[newBalance, nowStr]]);
     memberRecord.balance = newBalance;
     memberRecord.updatedAt = nowStr;
 
     const logId = generateLogId(logsSheet.getLastRow());
+    const logNote =
+      '訂單 ' +
+      pickupNo +
+      (discountTotal > 0 ? '（已套用套餐優惠 -HK$' + discountTotal + '）' : '');
     const logRow = [
       logId,
       nowStr,
       sanitizeCellText(memberRecord.id),
       sanitizeCellText(memberRecord.name),
       '點餐扣款',
-      -totalAmount,
+      -finalTotal,
       newBalance,
-      sanitizeCellText('訂單 ' + pickupNo),
+      sanitizeCellText(logNote),
     ];
     logsSheet.appendRow(logRow);
     newLog = {
@@ -670,10 +724,13 @@ function handleCreateOrder(payload) {
       memberId: memberRecord.id,
       memberName: memberRecord.name,
       type: '點餐扣款',
-      amount: -totalAmount,
+      amount: -finalTotal,
       balanceAfter: newBalance,
-      note: '訂單 ' + pickupNo,
+      note: logNote,
     };
+  } else if (memberRecord && memberRowIndex > 1) {
+    membersSheet.getRange(memberRowIndex, 5).setValue(nowStr);
+    memberRecord.updatedAt = nowStr;
   }
 
   // 3. 寫入訂單紀錄
@@ -694,12 +751,13 @@ function handleCreateOrder(payload) {
     sanitizeCellText(orderMemberName),
     itemsJson,
     sanitizeCellText(itemsText),
-    totalAmount,
+    finalTotal,
     paymentMethod,
     '待出餐',
     '',
     globalOrderNo,
     sanitizeCellText(orderNote),
+    discountTotal,
   ];
   const nextOrderRowIdx = ordersSheet.getLastRow() + 1;
   ordersSheet.getRange(nextOrderRowIdx, 1, 1, orderRow.length).setValues([orderRow]);
@@ -708,6 +766,7 @@ function handleCreateOrder(payload) {
   ordersSheet.getRange(nextOrderRowIdx, 8, 1, 3).setNumberFormat('@');
   ordersSheet.getRange(nextOrderRowIdx, 11).setNumberFormat('0');
   ordersSheet.getRange(nextOrderRowIdx, 12).setNumberFormat('@');
+  ordersSheet.getRange(nextOrderRowIdx, 13).setNumberFormat('0.00');
 
   const createdOrder = {
     pickupNo: pickupNo,
@@ -718,7 +777,10 @@ function handleCreateOrder(payload) {
     items: orderItems,
     itemsJson: itemsJson,
     itemsText: itemsText,
-    total: totalAmount,
+    originalTotal: originalTotal,
+    discountTotal: discountTotal,
+    appliedCombos: appliedCombos,
+    total: finalTotal,
     paymentMethod: paymentMethod,
     status: '待出餐',
     completedTime: '',
@@ -1210,6 +1272,115 @@ function handleAddMenuItem(payload) {
   };
 }
 
+/**
+ * POST action=saveCombo
+ * 新增或更新自動套用的套餐優惠規則
+ */
+function handleSaveCombo(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const combosSheet = ensureCombosSheet(ss);
+  const menuList = readMenu(ss);
+  const menuNameById = {};
+  menuList.forEach(function (m) {
+    menuNameById[m.id] = m.name;
+  });
+
+  const name = String(payload.name || '').trim();
+  const discount = roundCurrency(payload.discount || 0);
+  const active = payload.active !== undefined ? Boolean(payload.active) : true;
+  const rawItems = Array.isArray(payload.items) ? payload.items : [];
+  if (!name) throw new Error('請輸入套餐名稱');
+  if (discount <= 0) throw new Error('優惠減免金額必須大於 HK$0');
+  if (rawItems.length === 0) throw new Error('請至少選擇一項套餐包含品項');
+
+  const normalizedItems = [];
+  rawItems.forEach(function (it) {
+    const id = String(it.id || '').trim();
+    const qty = Math.floor(Number(it.qty || 0));
+    if (id && qty > 0) {
+      normalizedItems.push({ id: id, qty: qty });
+    }
+  });
+  if (normalizedItems.length === 0) throw new Error('套餐品項設定無效');
+
+  const itemsJson = JSON.stringify(normalizedItems);
+  const itemsText = normalizedItems
+    .map(function (it) {
+      return (menuNameById[it.id] || it.id) + 'x' + it.qty;
+    })
+    .join(' + ');
+
+  const values = combosSheet.getDataRange().getValues();
+  let comboId = String(payload.id || '').trim().toUpperCase();
+  let existingRow = -1;
+  let maxNum = 0;
+
+  for (let i = 1; i < values.length; i++) {
+    const rowId = String(values[i][0] || '').trim().toUpperCase();
+    if (comboId && rowId === comboId) {
+      existingRow = i + 1;
+    }
+    const m = rowId.match(/^C(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+
+  if (!comboId) {
+    comboId = 'C' + padNumber(maxNum + 1, 3);
+  }
+
+  const rowValues = [
+    sanitizeCellText(comboId),
+    sanitizeCellText(name),
+    itemsJson,
+    sanitizeCellText(itemsText),
+    discount,
+    active,
+  ];
+
+  if (existingRow > 1) {
+    combosSheet.getRange(existingRow, 1, 1, 6).setValues([rowValues]);
+    combosSheet.getRange(existingRow, 5).setNumberFormat('0.00');
+  } else {
+    const nextRow = combosSheet.getLastRow() + 1;
+    combosSheet.getRange(nextRow, 1, 1, 6).setValues([rowValues]);
+    combosSheet.getRange(nextRow, 1, 1, 4).setNumberFormat('@');
+    combosSheet.getRange(nextRow, 5).setNumberFormat('0.00');
+  }
+
+  return {
+    combo: {
+      id: comboId,
+      name: name,
+      items: normalizedItems,
+      itemsText: itemsText,
+      discount: discount,
+      active: active,
+    },
+  };
+}
+
+/**
+ * POST action=deleteCombo
+ */
+function handleDeleteCombo(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const combosSheet = ensureCombosSheet(ss);
+  const targetId = String(payload.id || '').trim().toUpperCase();
+  if (!targetId) throw new Error('缺少套餐編號');
+
+  const values = combosSheet.getDataRange().getValues();
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').trim().toUpperCase() === targetId) {
+      combosSheet.deleteRow(i + 1);
+      return { deletedId: targetId };
+    }
+  }
+  throw new Error('找不到套餐編號：' + targetId);
+}
+
 /* ============================================================================
  * 試算表讀取與輔助工具
  * ============================================================================ */
@@ -1254,6 +1425,176 @@ function readMenu(ss) {
   return list;
 }
 
+function ensureCombosSheet(ss) {
+  let sheet = ss.getSheetByName(SHEET_NAMES.COMBOS);
+  if (!sheet) {
+    sheet = ensureSheetWithHeaders(ss, SHEET_NAMES.COMBOS, HEADERS.COMBOS, '#b45309', [
+      100, 180, 260, 260, 110, 95,
+    ]);
+    sheet.getRange('A2:D1000').setNumberFormat('@');
+    sheet.getRange('E2:E1000').setNumberFormat('0.00');
+    seedDefaultCombosIfEmpty(sheet);
+  }
+  return sheet;
+}
+
+function seedDefaultCombosIfEmpty(combosSheet) {
+  if (combosSheet.getLastRow() === 1) {
+    const sampleCombos = [
+      [
+        'C001',
+        '魚蛋燒賣雙拼餐優惠',
+        JSON.stringify([
+          { id: 'F001', qty: 1 },
+          { id: 'F002', qty: 1 },
+          { id: 'D001', qty: 1 },
+        ]),
+        '咖哩魚蛋（8粒）x1 + 魚肉燒賣（8粒）x1 + 招牌凍檸茶x1',
+        8,
+        true,
+      ],
+      [
+        'C002',
+        '雞蛋仔下午茶餐優惠',
+        JSON.stringify([
+          { id: 'F004', qty: 1 },
+          { id: 'D002', qty: 1 },
+        ]),
+        '原味雞蛋仔x1 + 港式凍奶茶x1',
+        4,
+        true,
+      ],
+    ];
+    combosSheet.getRange(2, 1, sampleCombos.length, HEADERS.COMBOS.length).setValues(sampleCombos);
+  }
+}
+
+function readCombos(ss) {
+  const sheet = ss.getSheetByName(SHEET_NAMES.COMBOS);
+  if (!sheet) {
+    return [
+      {
+        id: 'C001',
+        name: '魚蛋燒賣雙拼餐優惠',
+        items: [
+          { id: 'F001', qty: 1 },
+          { id: 'F002', qty: 1 },
+          { id: 'D001', qty: 1 },
+        ],
+        itemsText: '咖哩魚蛋（8粒）x1 + 魚肉燒賣（8粒）x1 + 招牌凍檸茶x1',
+        discount: 8,
+        active: true,
+      },
+      {
+        id: 'C002',
+        name: '雞蛋仔下午茶餐優惠',
+        items: [
+          { id: 'F004', qty: 1 },
+          { id: 'D002', qty: 1 },
+        ],
+        itemsText: '原味雞蛋仔x1 + 港式凍奶茶x1',
+        discount: 4,
+        active: true,
+      },
+    ];
+  }
+  const values = sheet.getDataRange().getValues();
+  const list = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const id = String(row[0] || '').trim();
+    if (!id) continue;
+    let parsedItems = [];
+    try {
+      parsedItems = JSON.parse(String(row[2] || '[]'));
+    } catch (e) {
+      parsedItems = [];
+    }
+    list.push({
+      id: id,
+      name: String(row[1] || ''),
+      items: Array.isArray(parsedItems) ? parsedItems : [],
+      itemsText: String(row[3] || ''),
+      discount: roundCurrency(row[4]),
+      active: parseBoolean(row[5]),
+    });
+  }
+  return list;
+}
+
+function calculateComboDiscountsGas(orderItems, combos) {
+  let originalTotal = 0;
+  const remaining = {};
+  (orderItems || []).forEach(function (it) {
+    const qty = Math.floor(Number(it.qty || 0));
+    originalTotal = roundCurrency(originalTotal + roundCurrency(Number(it.price || 0) * qty));
+    if (it.id && qty > 0) {
+      remaining[it.id] = (remaining[it.id] || 0) + qty;
+    }
+  });
+
+  const activeCombos = (combos || [])
+    .filter(function (c) {
+      return c && c.active && Number(c.discount || 0) > 0 && Array.isArray(c.items) && c.items.length > 0;
+    })
+    .sort(function (a, b) {
+      return Number(b.discount || 0) - Number(a.discount || 0);
+    });
+
+  const appliedCombos = [];
+  let discountTotal = 0;
+
+  for (let cIdx = 0; cIdx < activeCombos.length; cIdx++) {
+    const combo = activeCombos[cIdx];
+    const reqMap = {};
+    let validRule = true;
+    for (let j = 0; j < combo.items.length; j++) {
+      const req = combo.items[j];
+      const rid = String(req.id || '').trim();
+      const rqty = Math.floor(Number(req.qty || 0));
+      if (!rid || rqty <= 0) {
+        validRule = false;
+        break;
+      }
+      reqMap[rid] = (reqMap[rid] || 0) + rqty;
+    }
+    if (!validRule) continue;
+
+    let possibleSets = Infinity;
+    const reqIds = Object.keys(reqMap);
+    for (let k = 0; k < reqIds.length; k++) {
+      const rid = reqIds[k];
+      const sets = Math.floor((remaining[rid] || 0) / reqMap[rid]);
+      if (sets < possibleSets) possibleSets = sets;
+    }
+
+    if (possibleSets > 0 && isFinite(possibleSets)) {
+      for (let k = 0; k < reqIds.length; k++) {
+        const rid = reqIds[k];
+        remaining[rid] -= reqMap[rid] * possibleSets;
+      }
+      const perSet = roundCurrency(combo.discount);
+      const comboTotal = roundCurrency(perSet * possibleSets);
+      discountTotal = roundCurrency(discountTotal + comboTotal);
+      appliedCombos.push({
+        id: combo.id,
+        name: combo.name,
+        times: possibleSets,
+        discountPerSet: perSet,
+        totalDiscount: comboTotal,
+      });
+    }
+  }
+
+  const clampedDiscount = Math.min(originalTotal, discountTotal);
+  return {
+    originalTotal: originalTotal,
+    discountTotal: clampedDiscount,
+    finalTotal: roundCurrency(Math.max(0, originalTotal - clampedDiscount)),
+    appliedCombos: appliedCombos,
+  };
+}
+
 function readOrders(ss) {
   const sheet = getRequiredSheet(ss, SHEET_NAMES.ORDERS);
   const values = sheet.getDataRange().getValues();
@@ -1289,6 +1630,7 @@ function readOrders(ss) {
       status: String(row[8] || ''),
       completedTime: formatCellDateTime(row[9]),
       note: String(row[11] || '').trim(),
+      discountTotal: roundCurrency(row[12] || 0),
     });
   }
   return list;
@@ -1360,6 +1702,7 @@ function findOrderRow(ordersSheet, pickupNo, orderTime) {
           status: String(row[8] || ''),
           completedTime: formatCellDateTime(row[9]),
           note: String(row[11] || '').trim(),
+          discountTotal: roundCurrency(row[12] || 0),
         },
       };
     }
@@ -1442,6 +1785,20 @@ function ensureOrderGlobalHeader(ordersSheet) {
       .setVerticalAlignment('middle');
     ordersSheet.setColumnWidth(12, 180);
     ordersSheet.getRange('L2:L1000').setNumberFormat('@');
+  }
+  const discountHeaderVal = String(ordersSheet.getRange(1, 13).getValue() || '').trim();
+  if (!discountHeaderVal) {
+    ordersSheet
+      .getRange(1, 13)
+      .setValue('套餐優惠減免')
+      .setBackground('#7c2d12')
+      .setFontColor('#ffffff')
+      .setFontWeight('bold')
+      .setFontSize(11)
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    ordersSheet.setColumnWidth(13, 110);
+    ordersSheet.getRange('M2:M1000').setNumberFormat('0.00');
   }
 }
 
@@ -1530,4 +1887,180 @@ function sanitizeCellText(val) {
     return "'" + s;
   }
   return s;
+}
+
+/* ============================================================================
+ * 頁面存取密碼管理（儲存於 Google Sheets「頁面密碼」工作表）
+ * ============================================================================ */
+
+function ensurePasswordsSheet(ss) {
+  let sheet = ss.getSheetByName(SHEET_NAMES.PASSWORDS);
+  if (!sheet) {
+    sheet = ensureSheetWithHeaders(
+      ss,
+      SHEET_NAMES.PASSWORDS,
+      HEADERS.PASSWORDS,
+      '#334155',
+      [110, 140, 150, 100, 180]
+    );
+    sheet.getRange('A2:C100').setNumberFormat('@');
+    sheet.getRange('E2:E100').setNumberFormat('@');
+  }
+  seedDefaultPasswordsIfMissing(sheet, formatDateTime(new Date()));
+  return sheet;
+}
+
+function seedDefaultPasswordsIfMissing(passwordsSheet, nowStr) {
+  const lastRow = passwordsSheet.getLastRow();
+  const existingRoles = {};
+  if (lastRow > 1) {
+    const vals = passwordsSheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      const r = String(vals[i][0] || '').trim().toLowerCase();
+      if (r) existingRoles[r] = true;
+    }
+  }
+  const toAppend = [];
+  PROTECTED_ROLE_DEFAULTS.forEach(function (def) {
+    if (!existingRoles[def.role]) {
+      toAppend.push([def.role, def.label, def.password, def.enabled, nowStr]);
+    }
+  });
+  if (toAppend.length > 0) {
+    const startRow = passwordsSheet.getLastRow() + 1;
+    passwordsSheet
+      .getRange(startRow, 1, toAppend.length, HEADERS.PASSWORDS.length)
+      .setValues(toAppend);
+    passwordsSheet.getRange(startRow, 1, toAppend.length, 3).setNumberFormat('@');
+    passwordsSheet.getRange(startRow, 5, toAppend.length, 1).setNumberFormat('@');
+  }
+}
+
+function readPasswordRecords(ss) {
+  const sheet = ensurePasswordsSheet(ss);
+  const values = sheet.getDataRange().getValues();
+  const map = {};
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const role = String(row[0] || '').trim().toLowerCase();
+    if (!role) continue;
+    map[role] = {
+      rowIndex: i + 1,
+      role: role,
+      label: String(row[1] || role).trim(),
+      password: String(row[2] === null || row[2] === undefined ? '' : row[2]).trim(),
+      enabled: parseBoolean(row[3]),
+      updatedAt: formatCellDateTime(row[4]),
+    };
+  }
+  return map;
+}
+
+/**
+ * 回傳給前端的密碼保護狀態（絕不外洩明文密碼）
+ */
+function getPasswordPolicy(ss) {
+  const records = readPasswordRecords(ss);
+  const policy = {};
+  PROTECTED_ROLE_DEFAULTS.forEach(function (def) {
+    const rec = records[def.role];
+    const enabled = rec ? Boolean(rec.enabled) : def.enabled;
+    const hasPassword = rec ? rec.password.length > 0 : def.password.length > 0;
+    policy[def.role] = {
+      role: def.role,
+      label: rec ? rec.label : def.label,
+      enabled: enabled && hasPassword,
+      hasPassword: hasPassword,
+      updatedAt: rec ? rec.updatedAt : '',
+    };
+  });
+  return policy;
+}
+
+/**
+ * POST action=verifyPagePassword
+ * 驗證指定頁面的存取密碼（點餐收銀台 pos 免密碼）
+ */
+function handleVerifyPagePassword(payload) {
+  const role = String(payload.role || '').trim().toLowerCase();
+  const inputPassword = String(payload.password === null || payload.password === undefined ? '' : payload.password).trim();
+
+  if (role === 'pos') {
+    return { unlocked: true, role: 'pos' };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const records = readPasswordRecords(ss);
+  const rec = records[role];
+  if (!rec) {
+    throw new Error('未知的受保護頁面：' + role);
+  }
+
+  // 若未啟用保護或試算表密碼欄留空，直接放行
+  if (!rec.enabled || !rec.password) {
+    return { unlocked: true, role: role };
+  }
+
+  if (inputPassword !== rec.password) {
+    throw new Error('密碼錯誤，請重新輸入');
+  }
+
+  return {
+    unlocked: true,
+    role: role,
+    serverTime: formatDateTime(new Date()),
+  };
+}
+
+/**
+ * POST action=updatePagePasswords
+ * 更新 Google Sheets「頁面密碼」工作表內容（需驗證目前結算與後台密碼）
+ */
+function handleUpdatePagePasswords(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ensurePasswordsSheet(ss);
+  const records = readPasswordRecords(ss);
+  const adminRec = records['admin'];
+
+  const currentAdminPassword = String(
+    payload.currentAdminPassword === null || payload.currentAdminPassword === undefined
+      ? ''
+      : payload.currentAdminPassword
+  ).trim();
+
+  if (adminRec && adminRec.enabled && adminRec.password) {
+    if (currentAdminPassword !== adminRec.password) {
+      throw new Error('目前後台密碼驗證失敗，無法修改密碼');
+    }
+  }
+
+  const updates = Array.isArray(payload.updates) ? payload.updates : [];
+  if (updates.length === 0) {
+    throw new Error('缺少要更新的密碼設定');
+  }
+
+  const nowStr = formatDateTime(new Date());
+  updates.forEach(function (item) {
+    const role = String(item.role || '').trim().toLowerCase();
+    const rec = records[role];
+    if (!rec) return;
+
+    const nextEnabled = item.enabled !== undefined ? Boolean(item.enabled) : rec.enabled;
+    const rawNewPwd =
+      item.password !== undefined && item.password !== null ? String(item.password).trim() : '';
+    const nextPassword = rawNewPwd !== '' ? rawNewPwd : rec.password;
+
+    if (nextEnabled && !nextPassword) {
+      throw new Error('「' + rec.label + '」已啟用密碼保護，密碼不可為空');
+    }
+
+    sheet.getRange(rec.rowIndex, 3).setNumberFormat('@').setValue(sanitizeCellText(nextPassword));
+    sheet.getRange(rec.rowIndex, 4).setValue(nextEnabled);
+    sheet.getRange(rec.rowIndex, 5).setNumberFormat('@').setValue(nowStr);
+  });
+
+  return {
+    passwordPolicy: getPasswordPolicy(ss),
+    serverTime: nowStr,
+  };
 }

@@ -19,7 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { formatTimeOnly, formatDateTime, getTodayDateStr } from '../utils/format.js';
-import { playNewOrderChime, unlockAudio } from '../utils/sound.js';
+import {
+  playNewOrderChime,
+  preloadCantoneseAudio,
+  speakCantonesePickupNumber,
+  unlockAudio,
+} from '../utils/sound.js';
 
 const DISMISSED_STORAGE_KEY = 'snack_pos_display_dismissed_v1';
 
@@ -70,6 +75,7 @@ export default function DisplayView({
   const [detailOrder, setDetailOrder] = useState(null);
 
   useEffect(() => {
+    preloadCantoneseAudio();
     const timer = setInterval(() => {
       setClockText(formatTimeOnly(formatDateTime(new Date())));
     }, 1000);
@@ -96,15 +102,6 @@ export default function DisplayView({
     }
   };
 
-  const handleToggleSound = () => {
-    const next = !soundEnabled;
-    if (next) {
-      unlockAudio();
-      playNewOrderChime();
-    }
-    onToggleSound(next);
-  };
-
   const dismissedSet = useMemo(() => new Set(dismissedKeys), [dismissedKeys]);
 
   const visibleReadyOrders = useMemo(
@@ -113,6 +110,27 @@ export default function DisplayView({
   );
 
   const dismissedCountInReady = readyOrders.length - visibleReadyOrders.length;
+
+  const latestReady = visibleReadyOrders[0] || null;
+  const otherReady = visibleReadyOrders.slice(1);
+
+  const handleToggleSound = () => {
+    const next = !soundEnabled;
+    if (next) {
+      unlockAudio();
+      if (latestReady) {
+        speakCantonesePickupNumber(latestReady.pickupNo, { withChime: true });
+      } else {
+        playNewOrderChime();
+      }
+    }
+    onToggleSound(next);
+  };
+
+  const handleSpeakNumber = (pickupNo) => {
+    unlockAudio();
+    speakCantonesePickupNumber(pickupNo, { withChime: true });
+  };
 
   const handleDismissOrder = (order) => {
     const key = makeOrderKey(order);
@@ -137,9 +155,6 @@ export default function DisplayView({
     setDismissedKeys([]);
     saveDismissedKeys([]);
   };
-
-  const latestReady = visibleReadyOrders[0] || null;
-  const otherReady = visibleReadyOrders.slice(1);
 
   return (
     <div
@@ -180,7 +195,7 @@ export default function DisplayView({
             }`}
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-            <span>{soundEnabled ? '叫號提示音：開' : '開啟叫號音'}</span>
+            <span>{soundEnabled ? '廣東話叫號：開' : '開啟廣東話叫號'}</span>
           </button>
 
           <button
@@ -368,6 +383,15 @@ export default function DisplayView({
                     )}
                     <button
                       type="button"
+                      onClick={() => handleSpeakNumber(latestReady.pickupNo)}
+                      className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 font-black text-sm flex items-center gap-1.5 shadow transition"
+                      title="以廣東話朗讀取餐編號"
+                    >
+                      <Volume2 className="w-4 h-4" />
+                      <span>廣東話報號</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setDetailOrder(latestReady)}
                       className="min-h-[44px] px-4 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-white font-bold text-sm flex items-center gap-1.5 border border-white/25 transition"
                     >
@@ -395,8 +419,17 @@ export default function DisplayView({
                       {otherReady.map((order) => (
                         <div
                           key={`${order.pickupNo}-${order.orderTime}`}
-                          className="rounded-2xl bg-emerald-900/70 border border-emerald-500/40 p-3 text-center flex flex-col items-center justify-between gap-2"
+                          className="relative rounded-2xl bg-emerald-900/70 border border-emerald-500/40 p-3 text-center flex flex-col items-center justify-between gap-2"
                         >
+                          <button
+                            type="button"
+                            onClick={() => handleSpeakNumber(order.pickupNo)}
+                            className="absolute top-2 right-2 w-8 h-8 rounded-xl bg-amber-400/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-400/40 flex items-center justify-center transition"
+                            title={`以廣東話讀出 ${order.pickupNo}`}
+                            aria-label={`以廣東話讀出 ${order.pickupNo}`}
+                          >
+                            <Volume2 className="w-4 h-4" />
+                          </button>
                           <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-200 pt-1 leading-none">
                             {order.pickupNo}
                           </div>
@@ -532,19 +565,29 @@ export default function DisplayView({
             </div>
 
             {/* 彈窗底部按鈕 */}
-            <div className="px-6 py-4 bg-slate-950/60 border-t border-slate-800 flex gap-3 shrink-0">
+            <div className="px-6 py-4 bg-slate-950/60 border-t border-slate-800 flex flex-wrap gap-2.5 shrink-0">
               {detailOrder.status === '已出餐' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleDismissOrder(detailOrder);
-                    setDetailOrder(null);
-                  }}
-                  className="flex-1 min-h-[50px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base flex items-center justify-center gap-2 transition"
-                >
-                  <Check className="w-5 h-5" />
-                  <span>已取餐・清除</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleSpeakNumber(detailOrder.pickupNo)}
+                    className="min-h-[50px] px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Volume2 className="w-5 h-5" />
+                    <span>廣東話報號</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDismissOrder(detailOrder);
+                      setDetailOrder(null);
+                    }}
+                    className="flex-1 min-h-[50px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base flex items-center justify-center gap-2 transition"
+                  >
+                    <Check className="w-5 h-5" />
+                    <span>已取餐・清除</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
