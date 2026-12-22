@@ -24,6 +24,8 @@ const SHEET_NAMES = {
   COMBOS: '套餐優惠',
   ORDERS: '訂單紀錄',
   LOGS: '儲值與扣款流水帳',
+  ITEM_SALES: '食品銷售統計',
+  LEDGER: '營業流水帳',
   PASSWORDS: '頁面密碼',
 };
 
@@ -47,6 +49,33 @@ const HEADERS = {
     '套餐優惠減免',
   ],
   LOGS: ['流水號', '時間', '會員編號', '會員姓名', '交易類型', '變動金額', '交易後餘額', '備註'],
+  ITEM_SALES: [
+    '品項編號',
+    '分類',
+    '品項名稱',
+    '單價',
+    '成本價',
+    '今日售出份數',
+    '今日銷售額',
+    '歷史累計售出份數',
+    '歷史累計銷售額',
+    '歷史累計成本',
+    '歷史累計毛利',
+    '最後更新時間',
+  ],
+  LEDGER: [
+    '流水號',
+    '日期',
+    '時間',
+    '交易類型',
+    '關聯單號',
+    '顧客 / 會員',
+    '付款管道',
+    '現金收支',
+    '儲值變動',
+    '營業額變動',
+    '餐點 / 備註',
+  ],
   PASSWORDS: ['頁面代碼', '頁面名稱', '存取密碼', '啟用保護', '最後更新時間'],
 };
 
@@ -65,6 +94,7 @@ function onOpen() {
     SpreadsheetApp.getUi()
       .createMenu('🍢 小食部 POS')
       .addItem('一鍵初始化資料庫 (setupDatabase)', 'setupDatabase')
+      .addItem('重新統計食品銷售與營業流水帳 (rebuildReports)', 'rebuildReports')
       .addToUi();
   } catch (err) {
     // 非 UI 環境下忽略
@@ -94,6 +124,20 @@ function setupDatabase() {
   const logsSheet = ensureSheetWithHeaders(ss, SHEET_NAMES.LOGS, HEADERS.LOGS, '#4c1d95', [
     150, 175, 100, 110, 110, 100, 110, 220,
   ]);
+  const itemSalesSheet = ensureSheetWithHeaders(
+    ss,
+    SHEET_NAMES.ITEM_SALES,
+    HEADERS.ITEM_SALES,
+    '#0f766e',
+    [95, 85, 175, 85, 85, 115, 110, 130, 125, 115, 115, 175]
+  );
+  const ledgerSheet = ensureSheetWithHeaders(
+    ss,
+    SHEET_NAMES.LEDGER,
+    HEADERS.LEDGER,
+    '#1d4ed8',
+    [155, 105, 90, 135, 95, 145, 110, 105, 105, 115, 260]
+  );
   const passwordsSheet = ensureSheetWithHeaders(
     ss,
     SHEET_NAMES.PASSWORDS,
@@ -125,6 +169,18 @@ function setupDatabase() {
   logsSheet.getRange('A2:E1000').setNumberFormat('@');
   logsSheet.getRange('F2:G1000').setNumberFormat('0.00');
   logsSheet.getRange('H2:H1000').setNumberFormat('@');
+
+  itemSalesSheet.getRange('A2:C1000').setNumberFormat('@');
+  itemSalesSheet.getRange('D2:E1000').setNumberFormat('0.00');
+  itemSalesSheet.getRange('F2:F1000').setNumberFormat('0');
+  itemSalesSheet.getRange('G2:G1000').setNumberFormat('0.00');
+  itemSalesSheet.getRange('H2:H1000').setNumberFormat('0');
+  itemSalesSheet.getRange('I2:K1000').setNumberFormat('0.00');
+  itemSalesSheet.getRange('L2:L1000').setNumberFormat('@');
+
+  ledgerSheet.getRange('A2:G2000').setNumberFormat('@');
+  ledgerSheet.getRange('H2:J2000').setNumberFormat('0.00');
+  ledgerSheet.getRange('K2:K2000').setNumberFormat('@');
 
   passwordsSheet.getRange('A2:C100').setNumberFormat('@');
   passwordsSheet.getRange('E2:E100').setNumberFormat('@');
@@ -230,6 +286,10 @@ function setupDatabase() {
       globalRange.setNumberFormat('0');
     }
   }
+
+  // 5. 同步建立／重算「食品銷售統計」與補齊「營業流水帳」
+  rebuildItemSalesSheet(ss);
+  backfillLedgerIfEmpty(ss);
 
   SpreadsheetApp.flush();
   Logger.log('✅ 小食部 POS 資料庫初始化／舊表自動補齊完成！試算表網址：' + ss.getUrl());
@@ -787,6 +847,23 @@ function handleCreateOrder(payload) {
     note: orderNote,
   };
 
+  // 4. 寫入營業流水帳並更新食品銷售統計表
+  appendLedgerEntry(ss, {
+    time: nowStr,
+    type: paymentMethod === '儲值扣款' ? '會員點餐扣款' : '訪客現金點餐',
+    refNo: pickupNo,
+    customer: orderMemberId === 'GUEST' ? '訪客' : orderMemberName + ' (' + orderMemberId + ')',
+    channel: paymentMethod,
+    cashDelta: paymentMethod === '訪客現金' ? finalTotal : 0,
+    balanceDelta: paymentMethod === '儲值扣款' ? -finalTotal : 0,
+    revenueDelta: finalTotal,
+    note:
+      itemsText +
+      (discountTotal > 0 ? ' [套餐減 HK$' + discountTotal + ']' : '') +
+      (orderNote ? ' | 備註：' + orderNote : ''),
+  });
+  rebuildItemSalesSheet(ss);
+
   return {
     order: createdOrder,
     updatedMember: memberRecord,
@@ -879,6 +956,18 @@ function handleTopupMember(payload) {
         balanceAfter: amount,
         note: remark,
       };
+      appendLedgerEntry(ss, {
+        id: logId,
+        time: nowStr,
+        type: '會員現金儲值',
+        refNo: memberId,
+        customer: name + ' (' + memberId + ')',
+        channel: '現場現金',
+        cashDelta: amount,
+        balanceDelta: amount,
+        revenueDelta: 0,
+        note: remark,
+      });
     }
 
     return {
@@ -939,6 +1028,19 @@ function handleTopupMember(payload) {
     newBalance,
     sanitizeCellText(remark),
   ]);
+
+  appendLedgerEntry(ss, {
+    id: logId,
+    time: nowStr,
+    type: '會員現金儲值',
+    refNo: member.id,
+    customer: member.name + ' (' + member.id + ')',
+    channel: '現場現金',
+    cashDelta: amount,
+    balanceDelta: amount,
+    revenueDelta: 0,
+    note: remark,
+  });
 
   return {
     isNew: false,
@@ -1152,6 +1254,30 @@ function handleVoidOrder(payload) {
       }
     }
   }
+
+  // 4. 寫入作廢退款／退現營業流水帳並更新食品銷售統計表
+  const isMemberRefund = found.order.paymentMethod === '儲值扣款';
+  appendLedgerEntry(ss, {
+    time: nowStr,
+    type: isMemberRefund ? '會員訂單作廢退款' : '訪客訂單作廢退現',
+    refNo: found.order.pickupNo,
+    customer:
+      found.order.memberId && found.order.memberId !== 'GUEST'
+        ? found.order.memberName + ' (' + found.order.memberId + ')'
+        : '訪客',
+    channel: found.order.paymentMethod,
+    cashDelta: isMemberRefund ? 0 : -found.order.total,
+    balanceDelta: isMemberRefund ? found.order.total : 0,
+    revenueDelta: -found.order.total,
+    note:
+      '作廢訂單 ' +
+      found.order.pickupNo +
+      '（' +
+      found.order.itemsText +
+      '）' +
+      (reason ? ' | 原因：' + reason : ''),
+  });
+  rebuildItemSalesSheet(ss);
 
   return {
     order: found.order,
@@ -2063,4 +2189,358 @@ function handleUpdatePagePasswords(payload) {
     passwordPolicy: getPasswordPolicy(ss),
     serverTime: nowStr,
   };
+}
+
+/* ============================================================================
+ * 食品銷售統計表（食品銷售統計）& 營業收支流水帳（營業流水帳）
+ * ============================================================================ */
+
+/**
+ * 供管理員於試算表選單一鍵手動重算「食品銷售統計」與「營業流水帳」
+ */
+function rebuildReports() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  rebuildItemSalesSheet(ss);
+  rebuildLedgerFromHistory(ss);
+  SpreadsheetApp.flush();
+  Logger.log('✅ 已重新統計「食品銷售統計」與「營業流水帳」');
+  return { ok: true };
+}
+
+function ensureItemSalesSheet(ss) {
+  let sheet = ss.getSheetByName(SHEET_NAMES.ITEM_SALES);
+  if (!sheet) {
+    sheet = ensureSheetWithHeaders(
+      ss,
+      SHEET_NAMES.ITEM_SALES,
+      HEADERS.ITEM_SALES,
+      '#0f766e',
+      [95, 85, 175, 85, 85, 115, 110, 130, 125, 115, 115, 175]
+    );
+  }
+  return sheet;
+}
+
+function ensureLedgerSheet(ss) {
+  let sheet = ss.getSheetByName(SHEET_NAMES.LEDGER);
+  if (!sheet) {
+    sheet = ensureSheetWithHeaders(
+      ss,
+      SHEET_NAMES.LEDGER,
+      HEADERS.LEDGER,
+      '#1d4ed8',
+      [155, 105, 90, 135, 95, 145, 110, 105, 105, 115, 260]
+    );
+    sheet.getRange('A2:G2000').setNumberFormat('@');
+    sheet.getRange('H2:J2000').setNumberFormat('0.00');
+    sheet.getRange('K2:K2000').setNumberFormat('@');
+  }
+  return sheet;
+}
+
+/**
+ * 依「餐單庫存」與「訂單紀錄」（不含已作廢）即時重算每樣食品的今日與歷史累計銷量、銷售額、成本與毛利
+ */
+function rebuildItemSalesSheet(ss) {
+  const sheet = ensureItemSalesSheet(ss);
+  const menu = readMenu(ss);
+  const allOrders = readOrders(ss);
+  const todayStr = getTodayDateStr();
+  const nowStr = formatDateTime(new Date());
+
+  const statsMap = {};
+  const menuById = {};
+  const menuByName = {};
+
+  menu.forEach(function (m) {
+    menuById[m.id] = m;
+    if (m.name) menuByName[m.name] = m;
+    statsMap[m.id] = {
+      id: m.id,
+      category: m.category || '',
+      name: m.name || m.id,
+      price: roundCurrency(m.price || 0),
+      costPrice: roundCurrency(m.costPrice || 0),
+      todayQty: 0,
+      todayRevenue: 0,
+      totalQty: 0,
+      totalRevenue: 0,
+      totalCost: 0,
+      totalProfit: 0,
+    };
+  });
+
+  allOrders.forEach(function (order) {
+    if (order.status === '已作廢') return;
+    const isToday = isDateMatching(order.orderTime, todayStr);
+    const items = Array.isArray(order.items) ? order.items : [];
+    items.forEach(function (it) {
+      const id = String(it.id || '').trim() || String(it.name || '').trim();
+      if (!id) return;
+      const qty = Math.floor(Number(it.qty || 0));
+      if (qty <= 0) return;
+
+      const refMenu = menuById[id] || menuByName[it.name] || null;
+      if (!statsMap[id]) {
+        statsMap[id] = {
+          id: id,
+          category: refMenu ? refMenu.category : '其他',
+          name: it.name || (refMenu ? refMenu.name : id),
+          price: roundCurrency(it.price || (refMenu ? refMenu.price : 0)),
+          costPrice: roundCurrency(it.costPrice || (refMenu ? refMenu.costPrice : 0)),
+          todayQty: 0,
+          todayRevenue: 0,
+          totalQty: 0,
+          totalRevenue: 0,
+          totalCost: 0,
+          totalProfit: 0,
+        };
+      }
+
+      const row = statsMap[id];
+      const rev = roundCurrency(Number(it.subtotal || Number(it.price || row.price) * qty));
+      const unitCost =
+        Number(it.costPrice || 0) > 0
+          ? roundCurrency(it.costPrice)
+          : roundCurrency(refMenu ? refMenu.costPrice : row.costPrice);
+      const cost = roundCurrency(unitCost * qty);
+
+      row.totalQty += qty;
+      row.totalRevenue = roundCurrency(row.totalRevenue + rev);
+      row.totalCost = roundCurrency(row.totalCost + cost);
+      row.totalProfit = roundCurrency(row.totalRevenue - row.totalCost);
+
+      if (isToday) {
+        row.todayQty += qty;
+        row.todayRevenue = roundCurrency(row.todayRevenue + rev);
+      }
+    });
+  });
+
+  const sorted = Object.keys(statsMap)
+    .map(function (k) {
+      return statsMap[k];
+    })
+    .sort(function (a, b) {
+      if (b.totalQty !== a.totalQty) return b.totalQty - a.totalQty;
+      if (b.todayQty !== a.todayQty) return b.todayQty - a.todayQty;
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+  let sumTodayQty = 0;
+  let sumTodayRev = 0;
+  let sumTotalQty = 0;
+  let sumTotalRev = 0;
+  let sumTotalCost = 0;
+  let sumTotalProfit = 0;
+
+  const outputRows = sorted.map(function (r) {
+    sumTodayQty += r.todayQty;
+    sumTodayRev = roundCurrency(sumTodayRev + r.todayRevenue);
+    sumTotalQty += r.totalQty;
+    sumTotalRev = roundCurrency(sumTotalRev + r.totalRevenue);
+    sumTotalCost = roundCurrency(sumTotalCost + r.totalCost);
+    sumTotalProfit = roundCurrency(sumTotalProfit + r.totalProfit);
+    return [
+      sanitizeCellText(r.id),
+      sanitizeCellText(r.category),
+      sanitizeCellText(r.name),
+      r.price,
+      r.costPrice,
+      r.todayQty,
+      r.todayRevenue,
+      r.totalQty,
+      r.totalRevenue,
+      r.totalCost,
+      r.totalProfit,
+      nowStr,
+    ];
+  });
+
+  // 清除舊資料列（保留標題列）
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, HEADERS.ITEM_SALES.length).clearContent().clearFormat();
+  }
+
+  if (outputRows.length > 0) {
+    outputRows.push([
+      '合計',
+      '',
+      '共 ' + sorted.length + ' 項食品',
+      '',
+      '',
+      sumTodayQty,
+      sumTodayRev,
+      sumTotalQty,
+      sumTotalRev,
+      sumTotalCost,
+      sumTotalProfit,
+      nowStr,
+    ]);
+
+    const dataRange = sheet.getRange(2, 1, outputRows.length, HEADERS.ITEM_SALES.length);
+    dataRange.setValues(outputRows);
+    sheet.getRange(2, 1, outputRows.length, 3).setNumberFormat('@');
+    sheet.getRange(2, 4, outputRows.length, 2).setNumberFormat('0.00');
+    sheet.getRange(2, 6, outputRows.length, 1).setNumberFormat('0');
+    sheet.getRange(2, 7, outputRows.length, 1).setNumberFormat('0.00');
+    sheet.getRange(2, 8, outputRows.length, 1).setNumberFormat('0');
+    sheet.getRange(2, 9, outputRows.length, 3).setNumberFormat('0.00');
+    sheet.getRange(2, 12, outputRows.length, 1).setNumberFormat('@');
+
+    // 高亮底部的合計列
+    const totalRowIndex = 2 + outputRows.length - 1;
+    sheet
+      .getRange(totalRowIndex, 1, 1, HEADERS.ITEM_SALES.length)
+      .setBackground('#ecfdf5')
+      .setFontWeight('bold');
+  }
+}
+
+/**
+ * 附加單筆營業與現金收支流水紀錄至「營業流水帳」
+ */
+function appendLedgerEntry(ss, entry) {
+  const sheet = ensureLedgerSheet(ss);
+  const fullTime = String(entry.time || formatDateTime(new Date())).trim();
+  const parts = fullTime.split(' ');
+  const datePart = parts[0] || getTodayDateStr();
+  const timePart = parts[1] || fullTime;
+  const ledgerId = entry.id || 'B' + Utilities.formatDate(new Date(), TIMEZONE, 'yyyyMMddHHmmss') + '-' + padNumber(sheet.getLastRow() % 1000, 3);
+
+  const row = [
+    sanitizeCellText(ledgerId),
+    sanitizeCellText(datePart),
+    sanitizeCellText(timePart),
+    sanitizeCellText(entry.type || ''),
+    sanitizeCellText(entry.refNo || ''),
+    sanitizeCellText(entry.customer || ''),
+    sanitizeCellText(entry.channel || ''),
+    roundCurrency(entry.cashDelta || 0),
+    roundCurrency(entry.balanceDelta || 0),
+    roundCurrency(entry.revenueDelta || 0),
+    sanitizeCellText(entry.note || ''),
+  ];
+
+  const nextRow = sheet.getLastRow() + 1;
+  sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
+  sheet.getRange(nextRow, 1, 1, 7).setNumberFormat('@');
+  sheet.getRange(nextRow, 8, 1, 3).setNumberFormat('0.00');
+  sheet.getRange(nextRow, 11, 1, 1).setNumberFormat('@');
+}
+
+function backfillLedgerIfEmpty(ss) {
+  const sheet = ensureLedgerSheet(ss);
+  if (sheet.getLastRow() > 1) return;
+  rebuildLedgerFromHistory(ss);
+}
+
+/**
+ * 根據既有「儲值與扣款流水帳」與「訂單紀錄」回填完整時間序的「營業流水帳」
+ */
+function rebuildLedgerFromHistory(ss) {
+  const sheet = ensureLedgerSheet(ss);
+  const allLogs = readLogs(ss);
+  const allOrders = readOrders(ss);
+
+  const events = [];
+
+  // 1. 會員現金儲值紀錄（取自儲值與扣款流水帳）
+  allLogs.forEach(function (l) {
+    if (l.type !== '現金儲值') return;
+    const amt = Math.max(0, roundCurrency(l.amount || 0));
+    if (amt <= 0) return;
+    events.push({
+      sortKey: String(l.time || ''),
+      id: l.id || '',
+      time: l.time || '',
+      type: '會員現金儲值',
+      refNo: l.memberId || '',
+      customer: (l.memberName || '') + (l.memberId ? ' (' + l.memberId + ')' : ''),
+      channel: '現場現金',
+      cashDelta: amt,
+      balanceDelta: amt,
+      revenueDelta: 0,
+      note: l.note || '現場現金儲值',
+    });
+  });
+
+  // 2. 所有點餐訂單（含訪客現金與會員儲值扣款）及已作廢訂單沖銷
+  allOrders.forEach(function (o, idx) {
+    const isMember = o.paymentMethod === '儲值扣款';
+    const customer =
+      o.memberId && o.memberId !== 'GUEST'
+        ? (o.memberName || '') + ' (' + o.memberId + ')'
+        : '訪客';
+    const total = roundCurrency(o.total || 0);
+    events.push({
+      sortKey: String(o.orderTime || ''),
+      id: 'O-' + padNumber(o.globalOrderNo || idx + 1, 4),
+      time: o.orderTime || '',
+      type: isMember ? '會員點餐扣款' : '訪客現金點餐',
+      refNo: o.pickupNo || '',
+      customer: customer,
+      channel: o.paymentMethod || '',
+      cashDelta: isMember ? 0 : total,
+      balanceDelta: isMember ? -total : 0,
+      revenueDelta: total,
+      note:
+        (o.itemsText || '') +
+        (o.discountTotal > 0 ? ' [套餐減 HK$' + o.discountTotal + ']' : '') +
+        (o.note ? ' | 備註：' + o.note : ''),
+    });
+
+    if (o.status === '已作廢') {
+      events.push({
+        sortKey: String(o.orderTime || '') + '~void',
+        id: 'V-' + padNumber(o.globalOrderNo || idx + 1, 4),
+        time: o.orderTime || '',
+        type: isMember ? '會員訂單作廢退款' : '訪客訂單作廢退現',
+        refNo: o.pickupNo || '',
+        customer: customer,
+        channel: o.paymentMethod || '',
+        cashDelta: isMember ? 0 : -total,
+        balanceDelta: isMember ? total : 0,
+        revenueDelta: -total,
+        note: '作廢訂單 ' + (o.pickupNo || '') + '（' + (o.itemsText || '') + '）',
+      });
+    }
+  });
+
+  events.sort(function (a, b) {
+    return String(a.sortKey).localeCompare(String(b.sortKey));
+  });
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, HEADERS.LEDGER.length).clearContent();
+  }
+
+  if (events.length === 0) return;
+
+  const rows = events.map(function (ev, idx) {
+    const fullTime = String(ev.time || '').trim();
+    const parts = fullTime.split(' ');
+    const datePart = parts[0] || '';
+    const timePart = parts[1] || fullTime;
+    return [
+      sanitizeCellText(ev.id || 'B' + padNumber(idx + 1, 4)),
+      sanitizeCellText(datePart),
+      sanitizeCellText(timePart),
+      sanitizeCellText(ev.type),
+      sanitizeCellText(ev.refNo),
+      sanitizeCellText(ev.customer),
+      sanitizeCellText(ev.channel),
+      roundCurrency(ev.cashDelta),
+      roundCurrency(ev.balanceDelta),
+      roundCurrency(ev.revenueDelta),
+      sanitizeCellText(ev.note),
+    ];
+  });
+
+  sheet.getRange(2, 1, rows.length, HEADERS.LEDGER.length).setValues(rows);
+  sheet.getRange(2, 1, rows.length, 7).setNumberFormat('@');
+  sheet.getRange(2, 8, rows.length, 3).setNumberFormat('0.00');
+  sheet.getRange(2, 11, rows.length, 1).setNumberFormat('@');
 }

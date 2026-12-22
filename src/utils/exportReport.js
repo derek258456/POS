@@ -88,6 +88,221 @@ export function exportDailySettlementCsv({ stats, todayOrders, todayLogs, member
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function escapeXml(val) {
+  const raw = val === null || val === undefined ? '' : String(val);
+  // 防公式注入
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return safe
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildWorksheetXml(sheetName, headers, rows, { summaryRow = null } = {}) {
+  const renderRow = (cells, styleId = '') => {
+    const styleAttr = styleId ? ` ss:StyleID="${styleId}"` : '';
+    const cellXml = cells
+      .map((cell) => {
+        const isNum = typeof cell === 'number' && Number.isFinite(cell);
+        if (isNum) {
+          return `<Cell${styleAttr}><Data ss:Type="Number">${cell}</Data></Cell>`;
+        }
+        return `<Cell${styleAttr}><Data ss:Type="String">${escapeXml(cell)}</Data></Cell>`;
+      })
+      .join('');
+    return `<Row>${cellXml}</Row>`;
+  };
+
+  const allRowsXml = [
+    renderRow(headers, 'Header'),
+    ...rows.map((r) => renderRow(r)),
+    ...(summaryRow ? [renderRow(summaryRow, 'Summary')] : []),
+  ].join('\n      ');
+
+  return `  <Worksheet ss:Name="${escapeXml(sheetName)}">
+    <Table>
+      ${allRowsXml}
+    </Table>
+  </Worksheet>`;
+}
+
+/**
+ * 匯出多分頁 Excel 活頁簿（.xls SpreadsheetML，Microsoft Excel / WPS / Google Sheets 直接開啟）
+ * 內含 4 個獨立分頁：收市總覽、食品銷售統計、營業流水帳、本日訂單明細
+ */
+export function exportDailySettlementExcel({ stats, todayOrders, todayLogs, membersCount }) {
+  const todayStr = getTodayDateStr();
+  const generatedAt = formatDateTime(new Date());
+
+  // Sheet 1: 收市總覽
+  const overviewRows = [
+    ['結算日期', todayStr, `匯出時間：${generatedAt}`],
+    ['今日總營業額 (HK$)', stats.totalRevenue, `有效訂單 ${stats.validOrdersCount} 單（已作廢 ${stats.voidedCount} 單）`],
+    ['今日預估總成本 (HK$)', stats.totalCost, '依品項成本價計算'],
+    ['今日預估淨毛利 (HK$)', stats.grossProfit, `預估毛利率 ${stats.grossMarginPct}%`],
+    ['會員儲值扣款總額 (HK$)', stats.memberDeductionTotal, '從會員儲值餘額扣除'],
+    ['訪客現金點餐總額 (HK$)', stats.guestCashTotal, '現金付款點餐'],
+    ['今日會員現金儲值總額 (HK$)', stats.cashTopupTotal, '現場收現儲值'],
+    ['收銀箱現場應收現金總額 (HK$)', stats.cashOnHandTotal, '會員現金儲值 + 訪客現金點餐'],
+    ['全體會員尚餘未消費儲值總額 (HK$)', stats.totalRemainingMemberBalance, `共 ${membersCount} 位會員`],
+    ['今日訂單數', stats.totalOrdersCount, `待出餐 ${stats.pendingCount} / 已出餐 ${stats.completedCount} / 已作廢 ${stats.voidedCount}`],
+  ];
+
+  // Sheet 2: 食品銷售統計（每樣食品今日銷量、營業額、成本、毛利）
+  let sumQty = 0;
+  let sumRev = 0;
+  let sumCost = 0;
+  let sumProfit = 0;
+  const salesRows = (stats.leaderboard || []).map((item, idx) => {
+    sumQty += Number(item.qty || 0);
+    sumRev = Math.round((sumRev + Number(item.revenue || 0)) * 100) / 100;
+    sumCost = Math.round((sumCost + Number(item.cost || 0)) * 100) / 100;
+    sumProfit = Math.round((sumProfit + Number(item.profit || 0)) * 100) / 100;
+    return [idx + 1, item.name, Number(item.qty || 0), Number(item.revenue || 0), Number(item.cost || 0), Number(item.profit || 0)];
+  });
+  const salesSummary = ['合計', `共 ${salesRows.length} 項食品`, sumQty, sumRev, sumCost, sumProfit];
+
+  // Sheet 3: 營業流水帳（合併現金儲值、會員點餐、訪客現金點餐與作廢退款／退現）
+  const ledgerEvents = [];
+  (todayLogs || []).forEach((l) => {
+    if (l.type !== '現金儲值') return;
+    const amt = Math.max(0, Number(l.amount || 0));
+    if (amt <= 0) return;
+    ledgerEvents.push({
+      sortKey: String(l.time || ''),
+      id: l.id || '',
+      time: l.time || '',
+      type: '會員現金儲值',
+      refNo: l.memberId || '',
+      customer: `${l.memberName || ''} (${l.memberId || ''})`,
+      channel: '現場現金',
+      cashDelta: amt,
+      balanceDelta: amt,
+      revenueDelta: 0,
+      note: l.note || '現場現金儲值',
+    });
+  });
+
+  (todayOrders || []).forEach((o, idx) => {
+    const isMember = o.paymentMethod === '儲值扣款';
+    const customer =
+      o.memberId && o.memberId !== 'GUEST' ? `${o.memberName || ''} (${o.memberId})` : '訪客';
+    const total = Number(o.total || 0);
+    ledgerEvents.push({
+      sortKey: String(o.orderTime || ''),
+      id: `O-${String(idx + 1).padStart(4, '0')}`,
+      time: o.orderTime || '',
+      type: isMember ? '會員點餐扣款' : '訪客現金點餐',
+      refNo: o.pickupNo || '',
+      customer,
+      channel: o.paymentMethod || '',
+      cashDelta: isMember ? 0 : total,
+      balanceDelta: isMember ? -total : 0,
+      revenueDelta: total,
+      note: `${o.itemsText || ''}${o.discountTotal > 0 ? ` [套餐減 HK$${o.discountTotal}]` : ''}${o.note ? ` | 備註：${o.note}` : ''}`,
+    });
+    if (o.status === '已作廢') {
+      ledgerEvents.push({
+        sortKey: `${String(o.orderTime || '')}~void`,
+        id: `V-${String(idx + 1).padStart(4, '0')}`,
+        time: o.orderTime || '',
+        type: isMember ? '會員訂單作廢退款' : '訪客訂單作廢退現',
+        refNo: o.pickupNo || '',
+        customer,
+        channel: o.paymentMethod || '',
+        cashDelta: isMember ? 0 : -total,
+        balanceDelta: isMember ? total : 0,
+        revenueDelta: -total,
+        note: `作廢訂單 ${o.pickupNo || ''}（${o.itemsText || ''}）`,
+      });
+    }
+  });
+
+  ledgerEvents.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+  let sumCash = 0;
+  let sumBal = 0;
+  let sumLedgerRev = 0;
+  const ledgerRows = ledgerEvents.map((ev) => {
+    sumCash = Math.round((sumCash + ev.cashDelta) * 100) / 100;
+    sumBal = Math.round((sumBal + ev.balanceDelta) * 100) / 100;
+    sumLedgerRev = Math.round((sumLedgerRev + ev.revenueDelta) * 100) / 100;
+    return [
+      ev.id,
+      ev.time,
+      ev.type,
+      ev.refNo,
+      ev.customer,
+      ev.channel,
+      ev.cashDelta,
+      ev.balanceDelta,
+      ev.revenueDelta,
+      ev.note,
+    ];
+  });
+  const ledgerSummary = [
+    '合計',
+    `共 ${ledgerRows.length} 筆`,
+    '',
+    '',
+    '',
+    '',
+    sumCash,
+    sumBal,
+    sumLedgerRev,
+    '',
+  ];
+
+  // Sheet 4: 本日訂單明細
+  const orderRows = (todayOrders || []).map((o) => [
+    o.pickupNo,
+    o.globalOrderNo || '',
+    o.orderTime,
+    o.memberId,
+    o.memberName,
+    o.itemsText,
+    o.note || '',
+    Number(o.discountTotal || 0),
+    Number(o.total || 0),
+    o.paymentMethod,
+    o.status,
+    o.completedTime || '',
+  ]);
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:o="urn:schemas-microsoft-com:office:office"
+  xmlns:x="urn:schemas-microsoft-com:office:excel"
+  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Styles>
+    <Style ss:ID="Header">
+      <Font ss:Bold="1" ss:Color="#FFFFFF"/>
+      <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="Summary">
+      <Font ss:Bold="1"/>
+      <Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/>
+    </Style>
+  </Styles>
+${buildWorksheetXml('收市總覽', ['項目', '金額 / 數量', '備註'], overviewRows)}
+${buildWorksheetXml('食品銷售統計', ['排名', '品項名稱', '今日售出份數', '今日銷售額 (HK$)', '預估成本 (HK$)', '預估毛利 (HK$)'], salesRows, { summaryRow: salesSummary })}
+${buildWorksheetXml('營業流水帳', ['流水號', '時間', '交易類型', '關聯單號', '顧客 / 會員', '付款管道', '現金收支 (HK$)', '儲值變動 (HK$)', '營業額變動 (HK$)', '餐點 / 備註'], ledgerRows, { summaryRow: ledgerSummary })}
+${buildWorksheetXml('本日訂單明細', ['取餐編號', '累計單號', '下單時間', '會員編號', '會員姓名', '訂單明細', '備註', '套餐優惠減免 (HK$)', '實付總金額 (HK$)', '付款方式', '訂單狀態', '出餐時間'], orderRows)}
+</Workbook>`;
+
+  const blob = new Blob(['\uFEFF' + xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `小食部本日結算_${todayStr}.xls`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /**
  * 一鍵開啟列印／存成 PDF 收市對帳單視窗
  */

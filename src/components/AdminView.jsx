@@ -37,6 +37,7 @@ import { getComboPriceSummary } from '../utils/combos.js';
 import { validateGasUrl } from '../services/api.js';
 import {
   exportDailySettlementCsv,
+  exportDailySettlementExcel,
   printClosingReconciliationSlip,
 } from '../utils/exportReport.js';
 import ConfirmModal from './ConfirmModal.jsx';
@@ -744,7 +745,7 @@ export default function AdminView({
             <div>
               <h2 className="text-lg font-black text-slate-900">今日營收與成本毛利即時結算</h2>
               <p className="text-xs text-slate-500">
-                可一鍵列印收市對帳單（或另存 PDF）及匯出完整本日結算 CSV 報表
+                可一鍵列印收市對帳單，或匯出多分頁 Excel（含獨立「食品銷售統計」與「營業流水帳」工作表）及 CSV 報表
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -756,7 +757,22 @@ export default function AdminView({
                 className="min-h-[48px] px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 font-black text-sm flex items-center gap-2 shadow-sm transition"
               >
                 <Printer className="w-4 h-4" />
-                <span>一鍵列印收市對帳單</span>
+                <span>列印收市對帳單</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportDailySettlementExcel({
+                    stats,
+                    todayOrders,
+                    todayLogs,
+                    membersCount: members.length,
+                  })
+                }
+                className="min-h-[48px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center gap-2 shadow-sm transition"
+              >
+                <Download className="w-4 h-4" />
+                <span>匯出 Excel（多分頁）</span>
               </button>
               <button
                 type="button"
@@ -768,10 +784,10 @@ export default function AdminView({
                     membersCount: members.length,
                   })
                 }
-                className="min-h-[48px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center gap-2 shadow-sm transition"
+                className="min-h-[48px] px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold text-sm flex items-center gap-2 transition"
               >
                 <Download className="w-4 h-4" />
-                <span>匯出本日結算（CSV）</span>
+                <span>匯出 CSV</span>
               </button>
             </div>
           </div>
@@ -2396,7 +2412,7 @@ export default function AdminView({
               </li>
               <li>
                 上方函式選單選擇 <code className="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300">setupDatabase</code>{' '}
-                點擊「執行」並完成授權，系統將自動建立六張繁體中文工作表（含套餐優惠規則與頁面密碼）與範例資料。
+                點擊「執行」並完成授權，系統將自動建立八張繁體中文工作表（含食品銷售統計、營業流水帳、套餐優惠規則與頁面密碼）與範例資料。
               </li>
               <li>
                 點擊右上角「<span className="text-amber-300 font-bold">部署 &gt; 新增部署作業</span>」，類型選「網頁應用程式」，
