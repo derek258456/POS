@@ -18,6 +18,9 @@ export default function Navbar({
   pendingCount,
   connectionStatus, // 'connected' | 'demo' | 'error'
   sheetUrl,
+  hasSheetUrl,
+  isSheetLocked,
+  onRequestLockedSheet,
   isSyncing,
   autoSync,
   autoSyncIntervalSec,
@@ -41,7 +44,7 @@ export default function Navbar({
     connected: {
       dot: 'bg-emerald-400',
       bg: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200',
-      label: '🟢 已連接 Google Sheets',
+      label: '🟢 已連接',
     },
     demo: {
       dot: 'bg-amber-400',
@@ -87,7 +90,7 @@ export default function Navbar({
             <Settings className="w-4 h-4 opacity-75 hidden sm:inline shrink-0" />
           </button>
 
-          {sheetUrl ? (
+          {hasSheetUrl && !isSheetLocked && sheetUrl ? (
             <a
               href={sheetUrl}
               target="_blank"
@@ -98,6 +101,16 @@ export default function Navbar({
               <ExternalLink className="w-4 h-4 shrink-0" />
               <span className="hidden md:inline">開啟試算表</span>
             </a>
+          ) : hasSheetUrl && isSheetLocked ? (
+            <button
+              type="button"
+              onClick={onRequestLockedSheet || onOpenSettings}
+              className="min-h-[48px] px-2.5 sm:px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition whitespace-nowrap"
+              title="開啟試算表需先輸入「結算與後台」密碼解鎖"
+            >
+              <Lock className="w-4 h-4 shrink-0 text-amber-400" />
+              <span className="hidden md:inline">開啟試算表</span>
+            </button>
           ) : (
             <button
               type="button"

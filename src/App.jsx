@@ -249,6 +249,9 @@ export default function App() {
     role !== 'pos' &&
     Boolean(passwordPolicy?.[role]?.enabled) &&
     !unlockedRoles.has(role);
+  // 「開啟試算表」按鈕亦受結算與後台密碼保護，未解鎖前不輸出試算表連結
+  const isSheetLocked =
+    (!policyLoaded || Boolean(passwordPolicy?.admin?.enabled)) && !unlockedRoles.has('admin');
 
   // 初始載入與連線模式變更時重新同步
   const settingsDataKey = `${settings.demoMode}|${settings.gasUrl}|${settings.sheetUrl}`;
@@ -872,6 +875,11 @@ export default function App() {
     handleRoleChange('admin', { targetAdminTab: 'settings' });
   };
 
+  const handleRequestLockedSheet = () => {
+    handleRoleChange('admin', { targetAdminTab: 'settings' });
+    pushToast('開啟試算表需先輸入「結算與後台」密碼解鎖', 'info');
+  };
+
   const handleNavigateTopup = (memberId = '', mode = 'topup') => {
     setTopupPageTarget((prev) => ({
       memberId: memberId || '',
@@ -889,7 +897,10 @@ export default function App() {
           onRoleChange={handleRoleChange}
           pendingCount={pendingOrders.length}
           connectionStatus={connectionStatus}
-          sheetUrl={resolvedSheetUrl}
+          sheetUrl={isSheetLocked ? '' : resolvedSheetUrl}
+          hasSheetUrl={Boolean(resolvedSheetUrl)}
+          isSheetLocked={isSheetLocked}
+          onRequestLockedSheet={handleRequestLockedSheet}
           isSyncing={isSyncing || isKitchenPolling || isDisplayPolling}
           autoSync={settings.autoSync}
           autoSyncIntervalSec={settings.autoSyncIntervalSec}
